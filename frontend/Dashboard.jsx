@@ -1,37 +1,122 @@
 import React, { useState, useEffect } from 'react';
+import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 import './Dashboard.css';
 
+const COLORS = ['#ff8c00', '#2dd4bf', '#00bcd4', '#ff6384', '#ffce56', '#8dd3c7', '#ffffb3', '#bebada'];
+
 const Dashboard = () => {
-  const [summary, setSummary] = useState({
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [data, setData] = useState({
     total_collected: 0,
-    total_expense: 0,
+    total_expense_summary: 0,
     paid_count: 0,
     pending_count: 0,
-    recent_transactions: []
+    recent_transactions: [],
+    students: [],
+    expense_chart_data: [],
+    expenses: []
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [studentTab, setStudentTab] = useState('all');
+  const [showExpenseModal, setShowExpenseModal] = useState(false);
+  const [expenseForm, setExpenseForm] = useState({ description: '', category: '', amount: '' });
+  const [addExpenseError, setAddExpenseError] = useState(null);
+  
+  // AI Chat state
+  const [aiMessages, setAiMessages] = useState([]);
+  const [aiInput, setAiInput] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
 
-  // Function to fetch data
   const fetchData = async () => {
     setRefreshing(true);
+    setAddExpenseError(null);
     try {
-      const res = await fetch('http://localhost:8000/api/dashboard/summary'); // Update to your production URL later
-      const data = await res.json();
-      setSummary({
-        total_collected: data.total_collected || 0,
-        total_expense: data.total_expense_summary || 0,
-        paid_count: data.paid_count || 0,
-        pending_count: data.pending_count || 0,
-        recent_transactions: data.recent_transactions || []
-      });
+      const response = await fetch('http://localhost:8000/api/dashboard/summary');
+      const resData = await response.json();
+      console.log('🔍 Dashboard data received:', resData);
+      setData(resData);
     } catch (err) {
-      console.error("Error fetching sheet data:", err);
+      console.error('❌ Error fetching dashboard data:', err);
+      setAddExpenseError('ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
   };
+
+  const handleAddExpense = async (e) => {
+    e.preventDefault();
+    setAddExpenseError(null);
+    try {
+      const response = await fetch('http://localhost:8000/api/expenses/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          description: expenseForm.description,
+          category: expenseForm.category,
+          amount: parseFloat(expenseForm.amount)
+        })
+      });
+      if (response.ok) {
+        alert('เพิ่มรายการจ่ายสำเร็จ!');
+        setExpenseForm({ description: '', category: '', amount: '' });
+        setShowExpenseModal(false);
+        fetchData();
+      } else {
+        const errData = await response.json();
+        setAddExpenseError(errData.detail || 'ไม่สามารถเพิ่มรายการจ่ายได้');
+      }
+    } catch (err) {
+      console.error('❌ Error adding expense:', err);
+      setAddExpenseError('ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้');
+    }
+  };
+
+  const handleNudge = async (studentName) => {
+    try {
+      const response = await fetch('http://localhost:8000/api/line/nudge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ student_name: studentName })
+      });
+      const result = await response.json();
+      alert(result.message);
+    } catch (err) {
+      console.error('❌ Error nudging:', err);
+      alert('ไม่สามารถส่งข้อความแจ้งเตือนได้');
+    }
+  };
+
+  const handleAiSend = async () => {
+    if (!aiInput.trim()) return;
+    const newMessage = { role: 'user', content: aiInput };
+    setAiMessages(prev => [...prev, newMessage]);
+    setAiLoading(true);
+    setAiInput('');
+
+    try {
+      const response = await fetch('http://localhost:8000/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: aiInput })
+      });
+      const result = await response.json();
+      setAiMessages(prev => [...prev, { role: 'assistant', content: result.response }]);
+    } catch (err) {
+      console.error('❌ AI Chat error:', err);
+      setAiMessages(prev => [...prev, { role: 'assistant', content: 'ขออภัย มีปัญหาในการเชื่อมต่อ AI' }]);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const filteredStudents = data.students.filter(student => {
+    const matchesSearch = student.name.toLowerCase().includes(searchTerm.toLowerCase());
+    if (studentTab === 'all') return matchesSearch;
+    return matchesSearch && student.status === studentTab;
+  });
 
   useEffect(() => {
     fetchData();
@@ -40,124 +125,340 @@ const Dashboard = () => {
   if (loading) {
     return (
       <div className="loading-screen">
-        <div className="mascot-badge" style={{ animation: 'float 1.5s ease-in-out infinite' }}>
-          🤖
-        </div>
-        <p>กำลังโหลดบัญชีสาขาวิศวกรรมอาหาร...</p>
+        <div className="mascot-badge">🤖</div>
+        <p>กำลังโหลดข้อมูล...</p>
       </div>
     );
   }
 
   return (
-    <div className="liff-container">
-      {/* Header */}
-      <header className="dashboard-header">
-        <div className="mascot-badge">⚙️🍲</div>
-        <h1>FOOD ENG TREASURER</h1>
-        <p className="subtitle">ระบบแจ้งเตือนออร์เดอร์ที่ดีเที่ยวเมนูสถาบัน ชั้นปีที่ 3</p>
-        
-        {/* Refresh Button */}
-        <button 
-          onClick={fetchData}
-          disabled={refreshing}
-          style={{
-            marginTop: '16px',
-            padding: '10px 24px',
-            background: 'var(--primary-orange)',
-            border: 'none',
-            borderRadius: '12px',
-            color: 'white',
-            fontFamily: 'inherit',
-            fontWeight: '700',
-            fontSize: '14px',
-            cursor: 'pointer',
-            transition: 'all 0.3s ease',
-            boxShadow: '0 4px 15px rgba(255,140,0,0.3)',
-            opacity: refreshing ? 0.7 : 1
-          }}
-          onMouseEnter={(e) => {
-            if (!refreshing) {
-              e.target.style.transform = 'scale(1.05)';
-              e.target.style.boxShadow = '0 6px 20px rgba(255,140,0,0.4)';
-            }
-          }}
-          onMouseLeave={(e) => {
-            e.target.style.transform = 'scale(1)';
-            e.target.style.boxShadow = '0 4px 15px rgba(255,140,0,0.3)';
-          }}
+    <div className="app-container">
+      {/* Top Tab Navigation */}
+      <div className="top-tabs">
+        <button
+          className={`top-tab ${activeTab === 'dashboard' ? 'active' : ''}`}
+          onClick={() => setActiveTab('dashboard')}
         >
-          {refreshing ? '🔄 กำลังอัปเดต...' : '🔄 อัปเดตข้อมูล'}
+          📊 แดชบอร์ด
         </button>
-      </header>
+        <button
+          className={`top-tab ${activeTab === 'summary' ? 'active' : ''}`}
+          onClick={() => setActiveTab('summary')}
+        >
+          📋 สรุปยอด
+        </button>
+        <button
+          className={`top-tab ${activeTab === 'ai' ? 'active' : ''}`}
+          onClick={() => setActiveTab('ai')}
+        >
+          🤖 AI Advisor
+        </button>
+      </div>
 
-      {/* KPI Cards */}
-      <section className="kpi-grid">
-        <div className="kpi-card orange-theme">
-          <span className="card-icon">💰</span>
-          <h3>เงินในคลังสาขา</h3>
-          <p className="card-value">{(summary.total_collected - summary.total_expense).toLocaleString()} ฿</p>
-        </div>
-        <div className="kpi-card">
-          <span className="card-icon">📈</span>
-          <h3>ยอดเก็บรวม</h3>
-          <p className="card-value">{summary.total_collected.toLocaleString()} ฿</p>
-        </div>
-        <div className="kpi-card">
-          <span className="card-icon">📉</span>
-          <h3>รายจ่ายทั้งหมด</h3>
-          <p className="card-value">{summary.total_expense.toLocaleString()} ฿</p>
-        </div>
-      </section>
+      {/* Dashboard Tab */}
+      {activeTab === 'dashboard' && (
+        <div className="dashboard-content">
+          <header className="dashboard-header">
+            <div className="mascot-badge">⚙️🍲</div>
+            <h1>FOOD ENG TREASURER</h1>
+            <p className="subtitle">ระบบแคชบอร์ดเหรัญญิกสาขา</p>
+            <button
+              onClick={fetchData}
+              disabled={refreshing}
+              className="refresh-btn"
+            >
+              {refreshing ? '🔄 กำลังอัปเดต...' : '🔄 อัปเดตข้อมูล'}
+            </button>
+          </header>
 
-      {/* Status Section */}
-      <section className="status-section">
-        <div className="status-box paid">
-          <span className="card-icon" style={{ fontSize: '24px', width: '48px', height: '48px', margin: '0 auto 8px' }}>
-            🟢
-          </span>
-          <h4>จ่ายแล้ว</h4>
-          <span className="status-number">{summary.paid_count} คน</span>
-        </div>
-        <div className="status-box pending">
-          <span className="card-icon" style={{ fontSize: '24px', width: '48px', height: '48px', margin: '0 auto 8px', background: 'rgba(248,113,113,0.1)' }}>
-            🔴
-          </span>
-          <h4>ค้างจ่าย</h4>
-          <span className="status-number">{summary.pending_count} คน</span>
-        </div>
-      </section>
+          {/* KPI Cards */}
+          <section className="kpi-grid">
+            <div className="kpi-card orange-theme">
+              <span className="card-icon">💰</span>
+              <h3>เงินในคลังสาขา (ยอดรวมสุทธิ)</h3>
+              <p className="card-value">{data.total_collected.toLocaleString()} ฿</p>
+            </div>
+            <div className="kpi-card">
+              <span className="card-icon">📉</span>
+              <h3>รายจ่ายทั้งหมด</h3>
+              <p className="card-value">{data.total_expense_summary.toLocaleString()} ฿</p>
+            </div>
+            <div className="kpi-card">
+              <span className="card-icon">💵</span>
+              <h3>เงินคงเหลือ (หลังหักค่าใช้จ่าย)</h3>
+              <p className="card-value">{(data.total_collected - data.total_expense_summary).toLocaleString()} ฿</p>
+            </div>
+          </section>
 
-      {/* Transactions */}
-      <section className="transaction-section">
-        <h3>📋 ประวัติโอนเงินเข้าชีตล่าสุด</h3>
-        <div className="table-responsive">
-          <table className="pixel-table">
-            <thead>
-              <tr>
-                <th>ชื่อ-นามสกุล</th>
-                <th>จำนวนเงิน</th>
-                <th>รอบเดือน</th>
-                <th>สถานะ</th>
-              </tr>
-            </thead>
-            <tbody>
-              {summary.recent_transactions.map((tx, idx) => (
-                <tr key={idx}>
-                  <td>{tx.name}</td>
-                  <td className="amount-text">+{tx.amount} ฿</td>
-                  <td>{tx.month}</td>
-                  <td><span className="badge-success">Verified ✓</span></td>
-                </tr>
+          {/* Status Section */}
+          <section className="status-section">
+            <div className="status-box paid">
+              <span className="card-icon">🟢</span>
+              <h4>จ่ายแล้ว</h4>
+              <span className="status-number">{data.paid_count} คน</span>
+            </div>
+            <div className="status-box pending">
+              <span className="card-icon">🔴</span>
+              <h4>ค้างจ่าย</h4>
+              <span className="status-number">{data.pending_count} คน</span>
+            </div>
+          </section>
+
+          {/* Expense Chart + Add Expense Button */}
+          <div className="chart-expense-section">
+            <div className="expense-chart-card">
+              <div className="chart-header">
+                <h3>📊 สัดส่วนค่าใช้จ่าย</h3>
+                <button
+                  className="add-expense-btn"
+                  onClick={() => setShowExpenseModal(true)}
+                >
+                  + เพิ่มรายการจ่าย
+                </button>
+              </div>
+              {addExpenseError && <p className="error-message">{addExpenseError}</p>}
+              <div className="chart-container">
+                {data.expense_chart_data && data.expense_chart_data.length > 0 ? (
+                  <ResponsiveContainer width="100%" height={250}>
+                    <PieChart>
+                      <Pie
+                        data={data.expense_chart_data}
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={50}
+                        outerRadius={80}
+                        paddingAngle={5}
+                        dataKey="value"
+                        label={({name, value}) => `${name}: ${value.toLocaleString()}฿`}
+                        labelLine={false}
+                      >
+                        {data.expense_chart_data.map((entry, index) => (
+                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#062218', border: '1px solid #2dd4bf', borderRadius: '10px' }}
+                        itemStyle={{ color: '#fff' }}
+                        formatter={(value) => [`${value.toLocaleString()} ฿`, 'จำนวนเงิน']}
+                      />
+                      <Legend verticalAlign="bottom" height={36} iconType="circle" wrapperStyle={{ fontSize: '12px' }} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <p className="empty-text">ไม่มีข้อมูลการใช้จ่าย</p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Students Section */}
+          <section className="students-section">
+            <div className="students-header">
+              <h3>👥 รายชื่อเพื่อนร่วมรุ่น</h3>
+              <input
+                type="text"
+                placeholder="🔍 ค้นหาชื่อ..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="search-input"
+              />
+            </div>
+            <div className="tabs-container">
+              <button
+                className={`tab-btn ${studentTab === 'all' ? 'active' : ''}`}
+                onClick={() => setStudentTab('all')}
+              >
+                ทั้งหมด
+              </button>
+              <button
+                className={`tab-btn ${studentTab === 'paid' ? 'active' : ''}`}
+                onClick={() => setStudentTab('paid')}
+              >
+                จ่ายแล้ว
+              </button>
+              <button
+                className={`tab-btn ${studentTab === 'pending' ? 'active' : ''}`}
+                onClick={() => setStudentTab('pending')}
+              >
+                ค้างจ่าย
+              </button>
+            </div>
+
+            <div className="students-list">
+              {filteredStudents.map((student, idx) => (
+                <div key={idx} className="student-card">
+                  <div className="student-info">
+                    <h4>{student.name}</h4>
+                    <p className="student-id">{student.id}</p>
+                    <p className="student-amount">
+                      ยอดจ่าย: {student.total_paid.toLocaleString()} / 300 ฿
+                    </p>
+                  </div>
+                  <div className="student-actions">
+                    <span className={`status-badge ${student.status}`}>
+                      {student.status === 'paid' ? '✅ จ่ายครบ' : '⏳ ค้างจ่าย'}
+                    </span>
+                    {student.status === 'pending' && (
+                      <button className="nudge-btn" onClick={() => handleNudge(student.name)}>
+                        💬 แจ้งเตือน
+                      </button>
+                    )}
+                  </div>
+                </div>
               ))}
-              {summary.recent_transactions.length === 0 && (
-                <tr>
-                  <td colSpan="4" className="empty-row">ยังไม่มีประวัติการส่งสลิปวันนี้</td>
-                </tr>
+              {filteredStudents.length === 0 && (
+                <p className="empty-text">ไม่พบข้อมูล</p>
               )}
-            </tbody>
-          </table>
+            </div>
+          </section>
         </div>
-      </section>
+      )}
+
+      {/* Summary Tab */}
+      {activeTab === 'summary' && (
+        <div className="summary-content">
+          <h2 className="summary-title">📋 สรุปข้อมูลทั้งหมด</h2>
+          
+          <div className="summary-section">
+            <h3 className="summary-section-title">💰 สรุปยอด</h3>
+            <div className="summary-cards">
+              <div className="summary-card">
+                <p className="summary-card-label">เงินในคลังสาขา (ยอดรวมสุทธิ)</p>
+                <p className="summary-card-value">{data.total_collected.toLocaleString()} ฿</p>
+              </div>
+              <div className="summary-card">
+                <p className="summary-card-label">รายจ่ายทั้งหมด</p>
+                <p className="summary-card-value">{data.total_expense_summary.toLocaleString()} ฿</p>
+              </div>
+              <div className="summary-card">
+                <p className="summary-card-label">เงินคงเหลือ (หลังหักค่าใช้จ่าย)</p>
+                <p className="summary-card-value">{(data.total_collected - data.total_expense_summary).toLocaleString()} ฿</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="summary-section">
+            <h3 className="summary-section-title">📊 รายละเอียดค่าใช้จ่าย</h3>
+            {data.expense_chart_data.length > 0 ? (
+              <div className="expense-detail-list">
+                {data.expense_chart_data.map((item, idx) => (
+                  <div key={idx} className="expense-detail-item">
+                    <span className="expense-detail-name">{item.name}</span>
+                    <span className="expense-detail-value">{item.value.toLocaleString()} ฿</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="empty-text">ไม่มีข้อมูลค่าใช้จ่าย</p>
+            )}
+          </div>
+
+          <div className="summary-section">
+            <h3 className="summary-section-title">⚠️ คนที่ยังค้างจ่าย</h3>
+            {filteredStudents.filter(s => s.status === 'pending').length > 0 ? (
+              <div className="pending-list">
+                {filteredStudents.filter(s => s.status === 'pending').map((student, idx) => (
+                  <div key={idx} className="pending-item">
+                    <span>{student.name}</span>
+                    <button className="nudge-btn" onClick={() => handleNudge(student.name)}>
+                      💬 แจ้งเตือน
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="empty-text">ทุกคนจ่ายครบแล้ว! 🎉</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* AI Chat Tab */}
+      {activeTab === 'ai' && (
+        <div className="ai-chat-container">
+          <div className="ai-header">
+            <h2>🤖 AI Financial Advisor</h2>
+            <p>สอบถามเกี่ยวกับการเงินของสาขา</p>
+          </div>
+          
+          <div className="ai-messages-container">
+            {aiMessages.length === 0 && (
+              <p className="empty-text">สวัสดี! สามารถสอบถามเกี่ยวกับการเงินของสาขาได้เลยครับ</p>
+            )}
+            {aiMessages.map((msg, idx) => (
+              <div key={idx} className={`ai-message ${msg.role}`}>
+                <p>{msg.content}</p>
+              </div>
+            ))}
+            {aiLoading && (
+              <div className="ai-message assistant">
+                <p>กำลังคิด...</p>
+              </div>
+            )}
+          </div>
+
+          <div className="ai-input-container">
+            <input
+              type="text"
+              value={aiInput}
+              onChange={(e) => setAiInput(e.target.value)}
+              onKeyPress={(e) => e.key === 'Enter' && handleAiSend()}
+              placeholder="พิมพ์คำถามของคุณ..."
+              className="ai-input"
+              disabled={aiLoading}
+            />
+            <button onClick={handleAiSend} disabled={aiLoading} className="ai-send-btn">
+              ส่ง
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Expense Modal */}
+      {showExpenseModal && (
+        <div className="modal-overlay" onClick={() => setShowExpenseModal(false)}>
+          <div className="modal-container" onClick={(e) => e.stopPropagation()}>
+            <h3 className="modal-title">➕ เพิ่มรายการจ่าย</h3>
+            {addExpenseError && <p className="error-message">{addExpenseError}</p>}
+            <form className="expense-form" onSubmit={handleAddExpense}>
+              <div className="form-group">
+                <label>รายละเอียด</label>
+                <input
+                  type="text"
+                  required
+                  value={expenseForm.description}
+                  onChange={(e) => setExpenseForm({...expenseForm, description: e.target.value})}
+                />
+              </div>
+              <div className="form-group">
+                <label>หมวดหมู่</label>
+                <input
+                  type="text"
+                  required
+                  value={expenseForm.category}
+                  onChange={(e) => setExpenseForm({...expenseForm, category: e.target.value})}
+                />
+              </div>
+              <div className="form-group">
+                <label>จำนวนเงิน</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={expenseForm.amount}
+                  onChange={(e) => setExpenseForm({...expenseForm, amount: e.target.value})}
+                />
+              </div>
+              <div className="modal-buttons">
+                <button type="button" onClick={() => setShowExpenseModal(false)}>
+                  ยกเลิก
+                </button>
+                <button type="submit">บันทึก</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

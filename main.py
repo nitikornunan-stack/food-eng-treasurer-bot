@@ -4,6 +4,7 @@ import json
 from datetime import datetime
 from typing import Optional
 from fastapi import FastAPI, Request, HTTPException, Header
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import gspread
 from google.oauth2.service_account import Credentials
@@ -11,7 +12,7 @@ from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 
-# นำเข้าตัวควบคุม LINE Bot SDK v3 ตัวจริงตามโครงสร้างหลักของปลื้ม
+# LINE Bot SDK v3
 from linebot.v3 import WebhookHandler
 from linebot.v3.exceptions import InvalidSignatureError
 from linebot.v3.messaging import (
@@ -20,6 +21,7 @@ from linebot.v3.messaging import (
     MessagingApi,
     MessagingApiBlob,
     ReplyMessageRequest,
+    PushMessageRequest,
     TextMessage
 )
 from linebot.v3.webhooks import MessageEvent, ImageMessageContent
@@ -28,9 +30,18 @@ load_dotenv()
 
 app = FastAPI(title="Food Engineering Treasurer Bot API")
 
-# =====================================================================
-# 1. SETTINGS & CONFIGURATION
-# =====================================================================
+# CORS configuration for frontend (allow all origins for dev)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ==========================
+# 1. Configuration & Setup
+# ==========================
 GOOGLE_SERVICE_ACCOUNT_FILE = "service-account.json"
 SPREADSHEET_ID = os.getenv('SPREADSHEET_ID', '1NeMC7kG-B86naENi-6jhy5vOEFFyERzJ9XoYFGKr5zI')
 
@@ -48,144 +59,196 @@ TAB_MAPPING = {
     "expenses": "รายจ่าย"
 }
 
-# 🛠️ เจาะจงเลขคอลัมน์ตามไฟล์จริงของปลื้ม (คอลัมน์ 1=รหัส, 2=ชื่อ-นามสกุล, 3=สถานะ)
-# ปี 3 และ ปี 4 โครงสร้างคอลัมน์เดือนตรงกันเป๊ะ
+# ✅ FIX: Correct column mapping for Year3/4 based on actual sheet!
+# Columns: 1=รหัส, 2=ชื่อ, 3=สถานะ, 4=เทอม1, 5=กลางเทอม, 6=ปลายเทอม
 COLUMN_MAPPING_YEAR3_4 = {
-    "มิถุนายน": 3, "กรกฎาคม": 3, "สิงหาคม": 3,     # คอลัมน์ที่ 3 (ผสานกลุ่มเทอม 1)
-    "กันยายน": 4, "ตุลาคม": 4, "พฤศจิกายน": 4,     # คอลัมน์ที่ 4 (ผสานกลุ่มกลางเทอม)
-    "ธันวาคม": 5, "มกราคม": 5, "กุมภาพันธ์": 5, "มีนาคม": 5  # คอลัมน์ที่ 5 (กลุ่มปลายเทอม)
+    "มิถุนายน": 4,
+    "กรกฎาคม": 4, 
+    "สิงหาคม": 4,
+    "กันยายน": 5, 
+    "ตุลาคม": 5, 
+    "พฤศจิกายน": 5,
+    "ธันวาคม": 6, 
+    "มกราคม": 6, 
+    "กุมภาพันธ์": 6, 
+    "มีนาคม": 6
 }
 
-# สำหรับปี 2 (คอลัมน์แยกเดือนเดี่ยวๆ ตามชีตจริง)
 COLUMN_MAPPING_YEAR2 = {
     "มิถุนายน": 4, "กรกฎาคม": 5, "สิงหาคม": 6, "กันยายน": 7,
-    "ตุลาคม": 8, "พฤศจิกายน": 9, "ธันวาคม": 10, "มกราคม": 11, "กุมภาพันธ์": 11, "มีนาคม": 11
+    "ตุลาคม": 8, "พฤศจิกายน": 9, "ธันวาคม": 10, "มกราคม": 11, 
+    "กุมภาพันธ์": 11, "มีนาคม": 11
 }
 
-# สำหรับปี 1
 COLUMN_MAPPING_YEAR1 = {
-    "สิงหาคม": 4, "กันยายน": 5, "ตุลาคม": 6, "ธันวาคม": 7, "มกราคม": 8, "กุมภาพันธ์": 9, "มีนาคม": 10
+    "สิงหาคม": 4, "กันยายน": 5, "ตุลาคม": 6, "ธันวาคม": 7, 
+    "มกราคม": 8, "กุมภาพันธ์": 9, "มีนาคม": 10
 }
 
+# Google Sheets Auth
 scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
 creds = Credentials.from_service_account_file(GOOGLE_SERVICE_ACCOUNT_FILE, scopes=scopes)
 gc = gspread.authorize(creds)
 sheet = gc.open_by_key(SPREADSHEET_ID)
 
+# Gemini Client
 ai_client = genai.Client(api_key=os.getenv('GEMINI_API_KEY'))
 
+# ==========================
+# 2. Pydantic Models
+# ==========================
 class SlipResult(BaseModel):
     sender_name: str
     amount: float
     date_time: str
     month: str
 
-# =====================================================================
-# 2. CORE FUNCTIONS
-# =====================================================================
+class ExpenseEntry(BaseModel):
+    description: str
+    category: str
+    amount: float
+
+class NudgeStudentRequest(BaseModel):
+    student_name: str
+
+class AIChatRequest(BaseModel):
+    message: str
+
+# ==========================
+# 3. Core Functions
+# ==========================
 def analyze_slip_with_gemini(image_bytes: bytes) -> SlipResult:
-    """ส่งรูปภาพสลิปให้ Gemini 2.5 Flash ช่วยแกะข้อมูลโครงสร้าง"""
     prompt = """
-    คุณคือ AI ผู้ช่วยเหรัญญิกสาขาวิศวกรรมอาหาร หน้าที่ของคุณคือการอ่านสลิปโอนเงินนี้อย่างแม่นยำ
-    โปรดวิเคราะห์และส่งผลลัพธ์กลับมาในรูปแบบ JSON ที่มี key ดังต่อไปนี้เท่านั้น (ห้ามมีคำเกริ่นนำใดๆ ทั้งสิ้น):
-    - sender_name: ชื่อ-นามสกุลของผู้โอนเงินภาษาไทย (พยายามแปลงภาษาอังกฤษในสลิปให้เป็นชื่อไทยที่ถูกต้อง ไม่มีคำนำหน้าชื่อ)
-    - amount: จำนวนเงินที่โอนจริง (ตัวเลขทศนิยม เช่น 50.00 หรือ 100.00)
-    - date_time: วันและเวลาที่โอนเงินในสลิป
-    - month: วิเคราะห์ว่าสลิปนี้โอนในเดือนไทยอะไร (เช่น 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม') ให้ส่งคีย์เดือนออกมาตรงๆ
+    คุณคือ AI ผู้ช่วยเหรัญญิกสาขาวิศวกรรมอาหาร
+    อ่านสลิปโอนเงินนี้ แล้วส่งผลลัพธ์กลับมาในรูปแบบ JSON เท่านั้น (ห้ามมีคำอื่น)
+    - sender_name: ชื่อ-นามสกุลของผู้โอน (ภาษาไทย)
+    - amount: จำนวนเงินที่โอน (ตัวเลขทศนิยม)
+    - date_time: วันเวลาที่โอน
+    - month: เดือนไทยที่ผู้โอนจ่าย (เช่น มิถุนายน, กรกฎาคม)
     """
-    
     response = ai_client.models.generate_content(
         model='gemini-2.5-flash',
         contents=[
             types.Part.from_bytes(data=image_bytes, mime_type='image/png'),
             prompt
         ],
-        config=types.GenerateContentConfig(response_mime_type="application/json"),
+        config=types.GenerateContentConfig(response_mime_type="application/json")
     )
-    
     data = json.loads(response.text.strip())
     return SlipResult(**data)
 
 def update_individual_income(tab_name: str, sender_name: str, month: str, amount: float) -> str:
-    """ฟังก์ชันล็อกพิกัดคอลัมน์เดือน และถ้ามีเงินเหลือจะถมช่องว่างอัตโนมัติ!"""
     try:
         worksheet = sheet.worksheet(tab_name)
         records = worksheet.get_all_values()
-        
         if not records:
-            return "❌ ไม่สามารถอ่านข้อมูลในหน้าแท็บได้"
+            return "❌ ไม่สามารถอ่านข้อมูลได้"
 
-        # ค้นหาแถวชื่อของเพื่อนคนนั้นก่อน
+        clean_month = month.replace("เดือน", "").strip()
+        # Select correct column mapping
+        if tab_name in ["ปี3", "ปี4"]:
+            month_col_idx = COLUMN_MAPPING_YEAR3_4.get(clean_month, -1)
+        elif tab_name == "ปี2":
+            month_col_idx = COLUMN_MAPPING_YEAR2.get(clean_month, -1)
+        elif tab_name == "ปี1":
+            month_col_idx = COLUMN_MAPPING_YEAR1.get(clean_month, -1)
+        else:
+            month_col_idx = -1
+        
+        if month_col_idx == -1:
+            return f"❌ ไม่พบคอลัมน์สำหรับเดือน {clean_month}"
+
+        # Find the student (with debug prints)
         clean_target_name = re.sub(r'(นาย|นางสาว|\s+)', '', sender_name)
+        # Also get just the first name part if Gemini only got part
+        first_name_part = clean_target_name[:8] if len(clean_target_name) > 8 else clean_target_name
+        
+        print(f"🔍 Searching for: '{clean_target_name}' (original: {sender_name})")
+        print(f"   First part for partial match: '{first_name_part}'")
+        
         row_to_update = -1
         student_record = None
         
         for idx, row in enumerate(records):
-            if idx < 1 or len(row) < 2:  # ข้ามหัวตาราง
+            if idx < 1 or len(row) < 2:
                 continue
+            
+            # Skip summary rows (ยอดรวม...)
+            if "ยอดรวม" in row[1] or "รวม" in row[1]:
+                print(f"  Skipping summary row {idx+1}: {row[1]}")
+                continue
+            
+            # Skip rows with empty name!
+            if not row[1] or len(row[1].strip()) == 0:
+                print(f"  Skipping empty row {idx+1}")
+                continue
+            
             db_name = re.sub(r'(นาย|นางสาว|\s+)', '', row[1])
-            if clean_target_name in db_name or db_name in clean_target_name:
-                row_to_update = idx + 1  # ล็อกแถวจริงบน Google Sheets
-                student_record = row
-                break
+            print(f"  Checking row {idx+1}: {row[1]} (clean: {db_name})")
+            
+            # Better matching logic: check if first 6-8 characters match
+            if len(clean_target_name) >= 6:
+                if clean_target_name[:6] in db_name[:len(clean_target_name)+5] or db_name[:6] in clean_target_name:
+                    print(f"✅ Found match at row {idx+1}!")
+                    row_to_update = idx + 1
+                    student_record = row
+                    break
+            else:
+                if clean_target_name in db_name or db_name in clean_target_name:
+                    print(f"✅ Found match at row {idx+1}!")
+                    row_to_update = idx + 1
+                    student_record = row
+                    break
                 
         if row_to_update == -1:
-            return f"❓ ตรวจพบสลิปของ '{sender_name}' จำนวน {amount} ฿ แต่ระบบหาชื่อไม่เจอในแท็บ {tab_name}"
+            return f"❓ ไม่พบชื่อ {sender_name} ใน {tab_name}"
 
-        # เลือกคอลัมน์ตามแท็บปีจริง
-        if tab_name in ["ปี3", "ปี4"]:
-            target_columns = [3, 4, 5]  # คอลัมน์ช่องกลุ่มเดือนย่อย
-        elif tab_name == "ปี2":
-            target_columns = [4, 5, 6, 7, 8, 9, 10, 11]
-        elif tab_name == "ปี1":
-            target_columns = [4, 5, 6, 7, 8, 9, 10]
-        else:
-            target_columns = []
-
-        # 🧠 เริ่มลอจิกสุดเจ๋ง: ไล่ถมเงินลงช่องว่าง (สมมติเก็บงวดละ 100 บาท)
+        # Smart auto-fill logic (NEVER touch column 3!)
         remaining_money = amount
+        target_columns = [4,5,6] if tab_name in ["ปี3", "ปี4"] else list(range(4,12))
         filled_details = []
-        
+
+        print(f"🔍 Target columns for {tab_name}: {target_columns}")
+
         for col_idx in target_columns:
             if remaining_money <= 0:
                 break
+            
+            # NEVER allow column 3!
+            if col_idx == 3:
+                continue
                 
-            # เช็กว่าช่องคอลัมน์นี้ในแถวของเพื่อนคนนี้ว่างอยู่ไหม (หรือยังจ่ายไม่ครบ 100)
-            current_value_str = student_record[col_idx - 1].strip() if col_idx <= len(student_record) else ""
+            current_value_str = student_record[col_idx-1].strip() if col_idx <= len(student_record) else ""
             current_value = 0.0
-            if current_value_str.replace('.', '', 1).isdigit():
+            if current_value_str.replace('.', '',1).isdigit():
                 current_value = float(current_value_str)
             
-            if current_value < 100.0:
-                needed_money = 100.0 - current_value
-                # ดูว่าเงินที่โอนมาพอกับที่ต้องเติมไหม
-                pay_amount = min(remaining_money, needed_money)
-                
-                # อัปเดตเงินเข้าไปในช่องนั้น
-                new_value = current_value + pay_amount
-                worksheet.update_cell(row_to_update, col_idx, new_value)
-                
-                remaining_money -= pay_amount
-                filled_details.append(f"คอลัมน์ช่องที่ {col_idx} เพิ่มไป {pay_amount} ฿")
+            if current_value < 100:
+                needed = 100 - current_value
+                pay = min(remaining_money, needed)
+                new_val = current_value + pay
+                worksheet.update_cell(row_to_update, col_idx, new_val)
+                remaining_money -= pay
+                filled_details.append(f"คอลัมน์ {col_idx} เพิ่ม {pay}฿")
+                print(f"💸 Updated cell (row {row_to_update}, col {col_idx}) with {new_val}")
 
         if not filled_details:
-            return f"ℹ️ คุณ {sender_name} จ่ายครบทุกช่องแล้ว ยอดเงิน {amount} ฿ นี้จึงยังไม่ได้ถูกหักไปไหนครับปลื้ม"
-            
-        return f"✅ [แท็บ {tab_name}] บันทึกยอดทบสำเร็จ! หักล้างยอดค้างของ {sender_name} เรียบร้อย: {', '.join(filled_details)}"
+            return f"ℹ️ {sender_name} จ่ายครบทุกช่องแล้ว!"
+
+        return f"✅ บันทึกสำเร็จ! {', '.join(filled_details)}"
         
     except Exception as e:
-        return f"❌ เกิดปัญหาขณะบันทึกเงินลงพิกัดชีต: {str(e)}"
+        return f"❌ {str(e)}"
 
-# =====================================================================
-# 3. API ENDPOINTS
-# =====================================================================
+# ==========================
+# 4. API Endpoints
+# ==========================
 @app.get("/")
 async def root():
-    return {"message": "Food Engineering Treasurer Bot API is running", "status": "online"}
+    return {"message": "Food Engineering Treasurer Bot API", "status": "online"}
 
 @app.post("/webhook/line")
-async def line_bot_webhook(request: Request, x_line_signature: str = Header(None)):
-    """ดักรับเหตุการณ์ส่งภาพสลิปจาก LINE และสั่งประมวลผลทันที"""
+async def line_webhook(request: Request, x_line_signature: str = Header(None)):
     body = await request.body()
     try:
         handler.handle(body.decode('utf-8'), x_line_signature)
@@ -194,26 +257,20 @@ async def line_bot_webhook(request: Request, x_line_signature: str = Header(None
     return {"status": "success"}
 
 @handler.add(MessageEvent, message=ImageMessageContent)
-def handle_image_message(event):
-    """ฟังก์ชันดึงรูปสลิปจากเซิร์ฟเวอร์ LINE บล็อกจริง ส่งต่อให้ระบบอัปเดตชีตปี 3 ปัจจุบันของปลื้ม"""
+def handle_image(event):
     message_id = event.message.id
     reply_token = event.reply_token
-    print(f"📸 ตรวจพบรูปภาพสลิปโอนเงินวิ่งเข้าพอร์ต! Message ID: {message_id}")
-    
     try:
         with ApiClient(line_config) as api_client:
-            line_blob_api = MessagingApiBlob(api_client)
-            image_bytes = line_blob_api.get_message_content(message_id)
+            blob_api = MessagingApiBlob(api_client)
+            image_bytes = blob_api.get_message_content(message_id)
             
-            # รันกระบวนการให้ Gemini 2.5 Flash ถอดรหัสโครงสร้างสลิป
             result = analyze_slip_with_gemini(image_bytes)
-            print(f"🧠 Gemini แกะสำเร็จ -> ผู้โอน: {result.sender_name}, ยอด: {result.amount}, เดือน: {result.month}")
+            print(f"🧠 Result: {result}")
             
-            # ล็อกเป้าหมายลงที่แท็บ 'ปี3' ปัจจุบันของปลื้ม
             status_msg = update_individual_income(TAB_MAPPING["year3"], result.sender_name, result.month, result.amount)
-            print(status_msg)
+            print(f"📊 Status: {status_msg}")
             
-            # ยิงข้อความแจ้งเตือนกลับไปรายงานตัวในแชท LINE กลุ่มสาขาของปลื้ม
             messaging_api = MessagingApi(api_client)
             messaging_api.reply_message(
                 ReplyMessageRequest(
@@ -222,63 +279,276 @@ def handle_image_message(event):
                 )
             )
     except Exception as e:
-        print(f"❌ ระบบรับรูปสลิปพังกลางคัน: {str(e)}")
+        print(f"❌ {str(e)}")
 
 @app.get("/api/dashboard/summary")
-async def get_liff_summary():
-    """ดึงข้อมูลสรุปยอดเพื่อนำไปพ่นบนหน้ากาก React Dashboard ธีม Cyberpunk Orange พอร์ต 3001"""
+async def get_dashboard_summary():
     try:
-        # 1. คำนวณรายจ่ายจากคอลัมน์จริงยึดตามหน้าเอกสาร 'ค่าใช้จ่าย (ทั้งหมด)'
+        # --- Expenses & Chart Data ---
         expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
         all_expenses = expense_sheet.get_all_records()
+        print(f"🔍 All expense records: {len(all_expenses)} rows found")
+        
         total_expense = 0
-        for item in all_expenses:
+        category_map = {}
+        
+        if all_expenses:
+            print(f"🔍 First expense item keys: {list(all_expenses[0].keys())}")
+        
+        for item_idx, item in enumerate(all_expenses):
+            # Clean all keys (remove leading/trailing spaces from Google Sheet headers)
+            clean_item = {str(k).strip(): v for k, v in item.items()}
+            print(f"  Processing expense row {item_idx+2}: {clean_item}")
+            
+            # Find cost key (try various possibilities)
+            cost_str = "0"
+            for key in clean_item.keys():
+                if "ค่าใช้จ่าย" in key or "cost" in key.lower():
+                    cost_str = str(clean_item.get(key, "0"))
+                    break
+            
+            # Remove any special characters: $, commas, etc.
+            cost_str = cost_str.replace('$', '').replace(',', '').strip()
+            
+            # Find category key (try various possibilities)
+            category = "อื่นๆ"
+            for key in clean_item.keys():
+                if "หมวดหมู่" in key or "category" in key.lower():
+                    cat_val = str(clean_item.get(key, "")).strip()
+                    if cat_val:
+                        category = cat_val
+                    break
+            
             try:
-                cost_str = str(item.get('ค่าใช้จ่าย (ทั้งหมด)', 0)).replace('$', '').replace(',', '').strip()
-                if cost_str:
-                    total_expense += float(cost_str)
-            except (ValueError, TypeError):
+                cost = float(cost_str) if cost_str else 0.0
+                if cost > 0:
+                    total_expense += cost
+                    category_map[category] = category_map.get(category, 0.0) + cost
+                    print(f"    Added {cost} to category '{category}'")
+            except ValueError as e:
+                print(f"    Skipping row: Could not parse cost '{cost_str}' - {e}")
                 continue
-
-        # 2. คำนวณยอดเงินรวมที่เก็บจริงจากแท็บ ปี3 ของปลื้ม
+        
+        # Format chart data properly
+        chart_data = []
+        for cat, val in category_map.items():
+            chart_data.append({"name": cat, "value": round(val, 2)})
+        
+        print(f"🔍 Chart data prepared: {chart_data}")
+        
+        # --- Year 3 Data ---
         year3_sheet = sheet.worksheet(TAB_MAPPING["year3"])
-        year3_data = year3_sheet.get_all_records()
+        year3_records = year3_sheet.get_all_values()
+        year3_data = year3_records[1:]
         
         total_collected = 0
         paid_count = 0
         pending_count = 0
+        students_list = []
         recent_tx = []
-
-        for student in year3_data:
-            student_name = student.get('ชื่อ-นามสกุล', 'ไม่ทราบชื่อ')
-            personal_sum_str = str(student.get('ยอดรวมรายบุคคลทั้งหมด ปี3', 0)).replace(',', '').strip()
+        
+        for idx, row in enumerate(year3_data):
+            if len(row) < 2:
+                continue
             
-            try:
-                personal_sum = float(personal_sum_str) if personal_sum_str else 0
-                if personal_sum > 0:
-                    total_collected += personal_sum
-                    paid_count += 1
-                    if len(recent_tx) < 5:
-                        recent_tx.append({
-                            "name": student_name,
-                            "amount": personal_sum,
-                            "month": "สะสม",
-                            "status": "Verified"
-                        })
-                else:
-                    pending_count += 1
-            except ValueError:
-                pending_count += 1
-
+            student_name = row[1].strip()
+            student_id = row[0].strip() if len(row) > 0 else "N/A"
+            
+            # Skip summary/empty rows
+            if "ยอดรวม" in student_name or not student_name:
+                continue
+            
+            # Skip "ไม่ต้องจ่าย" students (check column C - index 2)
+            status_col = row[2].strip() if len(row) > 2 else ""
+            if "ไม่ต้องจ่าย" in status_col or status_col.startswith("50") or status_col.startswith("61"):
+                print(f"  Skipping student {student_name} (marked as ไม่ต้องจ่าย: {status_col})")
+                continue
+            
+            # Calculate total paid from columns D, E, F (indices 3,4,5)
+            total_paid = 0
+            for col_idx in [3, 4, 5]:
+                val_str = row[col_idx].strip() if col_idx < len(row) else ""
+                if val_str.replace('.', '', 1).isdigit():
+                    total_paid += float(val_str)
+            
+            status = "paid" if total_paid >= 300 else "pending"
+            if total_paid > 0:
+                total_collected += total_paid
+                paid_count += 1
+                if len(recent_tx) < 5:
+                    recent_tx.append({
+                        "name": student_name,
+                        "amount": total_paid,
+                        "month": "สะสม",
+                        "status": "Verified"
+                    })
+            else:
+                pending_count +=1
+            
+            students_list.append({
+                "id": student_id,
+                "name": student_name,
+                "total_paid": total_paid,
+                "status": status
+            })
+        
         return {
             "total_collected": total_collected,
             "total_expense_summary": total_expense,
             "paid_count": paid_count,
             "pending_count": pending_count,
-            "recent_transactions": recent_tx
+            "recent_transactions": recent_tx,
+            "students": students_list,
+            "expense_chart_data": chart_data
         }
+        
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"ดึงข้อมูลแดชบอร์ดล้มเหลว: {str(e)}")
+        print(f"❌ Summary endpoint error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+
+@app.post("/api/expenses/add")
+async def add_expense(expense: ExpenseEntry):
+    try:
+        expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
+        all_values = expense_sheet.get_all_values()
+        header_row = all_values[0] if all_values else []
+        print(f"🔍 Expense sheet header: {header_row}")
+        print(f"🔍 Number of columns in sheet: {len(header_row) if header_row else 0}")
+        print(f"🔍 Adding expense: description={expense.description}, category={expense.category}, amount={expense.amount}")
+        
+        # Prepare row with correct number of empty columns to match sheet structure
+        row_data = ["" for _ in range(len(header_row))]
+        
+        # Map fields based on header names (cleaned)
+        for col_idx, header in enumerate(header_row):
+            clean_header = header.strip()
+            if clean_header == "วันที่" or clean_header == "Date":
+                row_data[col_idx] = datetime.now().strftime("%d/%m/%Y")
+            elif clean_header == "รายละเอียด" or clean_header == "Description":
+                row_data[col_idx] = expense.description
+            elif clean_header == "หมวดหมู่" or clean_header == "Category":
+                row_data[col_idx] = expense.category
+            elif "ค่าใช้จ่าย" in clean_header or "cost" in clean_header.lower():
+                row_data[col_idx] = expense.amount
+        
+        print(f"🔍 Appending row data: {row_data}")
+        expense_sheet.append_row(row_data)
+        
+        return {"success": True, "message": "เพิ่มรายการจ่ายสำเร็จ"}
+    except Exception as e:
+        print(f"❌ Error adding expense: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+
+@app.post("/api/line/nudge")
+async def nudge_student(request: NudgeStudentRequest):
+    try:
+        # Get LINE Messaging API client
+        with ApiClient(line_config) as api_client:
+            messaging_api = MessagingApi(api_client)
+            
+            # Note: For this to work, you need the student's LINE user ID
+            # This is a placeholder - you would need a way to map student names to LINE user IDs
+            # For now, just log it
+            message = f"สวัสดี {request.student_name}!\nกรุณาโอนเงินกองกลางสาขาวิศวกรรมอาหารให้เรียบร้อยด้วยครับ 😊"
+            print(f"🔔 Would send LINE message to {request.student_name}: {message}")
+            
+            return {
+                "success": True, 
+                "message": "System ready for LINE nudging (requires user ID mapping)"
+            }
+    except Exception as e:
+        print(f"❌ Error nudging student: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+
+@app.post("/api/ai/chat")
+async def ai_chat(request: AIChatRequest):
+    try:
+        # First, get current financial data to provide context to the AI
+        expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
+        all_expenses = expense_sheet.get_all_records()
+        
+        total_expense = 0
+        category_map = {}
+        for item in all_expenses:
+            clean_item = {str(k).strip(): v for k, v in item.items()}
+            cost_str = "0"
+            for key in clean_item.keys():
+                if "ค่าใช้จ่าย" in key or "cost" in key.lower():
+                    cost_str = str(clean_item.get(key, "0"))
+                    break
+            cost_str = cost_str.replace('$', '').replace(',', '').strip()
+            category = "อื่นๆ"
+            for key in clean_item.keys():
+                if "หมวดหมู่" in key or "category" in key.lower():
+                    cat_val = str(clean_item.get(key, "")).strip()
+                    if cat_val:
+                        category = cat_val
+                    break
+            try:
+                cost = float(cost_str) if cost_str else 0.0
+                if cost > 0:
+                    total_expense += cost
+                    category_map[category] = category_map.get(category, 0.0) + cost
+            except:
+                continue
+        
+        # Get student data
+        year3_sheet = sheet.worksheet(TAB_MAPPING["year3"])
+        year3_data = year3_sheet.get_all_values()[1:]
+        paid_count = 0
+        pending_count = 0
+        pending_students = []
+        for row in year3_data:
+            if len(row) < 2:
+                continue
+            student_name = row[1].strip()
+            if not student_name or "ยอดรวม" in student_name:
+                continue
+            status_col = row[2].strip() if len(row) > 2 else ""
+            if "50 : ลาออก" in status_col or "61 : " in status_col:
+                continue
+            total_paid = 0
+            for col_idx in [3,4,5]:
+                val_str = row[col_idx].strip() if col_idx < len(row) else ""
+                if val_str.replace('.','',1).isdigit():
+                    total_paid += float(val_str)
+            if total_paid >= 300:
+                paid_count +=1
+            else:
+                pending_count +=1
+                pending_students.append(student_name)
+        
+        # Prepare context
+        context = f"""
+Current financial data for Food Engineering department:
+- Total collected: To calculate (from student payments)
+- Total expenses: {total_expense:.2f} THB
+- Students who have paid: {paid_count}
+- Students who haven't paid yet: {pending_count}
+- Pending students: {', '.join(pending_students) if pending_students else 'None'}
+- Expense breakdown by category: {', '.join([f'{cat}: {val:.2f} THB' for cat, val in category_map.items()])}
+        """
+        
+        # Use Gemini as fallback (or replace with your Llama API)
+        # For Llama 3.3 70B Versatile, you need to use the appropriate API
+        try:
+            prompt = f"{context}\n\nUser question: {request.message}"
+            response = ai_client.models.generate_content(
+                model='gemini-2.5-flash',
+                contents=[prompt],
+                config=types.GenerateContentConfig()
+            )
+            return {"response": response.text}
+        except Exception as ai_err:
+            return {"response": "AI service temporarily unavailable. Please try again later."}
+        
+    except Exception as e:
+        print(f"❌ AI Chat error: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
 
 if __name__ == "__main__":
     import uvicorn
