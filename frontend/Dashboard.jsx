@@ -33,7 +33,7 @@ const Dashboard = () => {
     setRefreshing(true);
     setAddExpenseError(null);
     try {
-      const response = await fetch('http://localhost:8000/api/dashboard/summary');
+      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/dashboard/summary');
       const resData = await response.json();
       console.log('🔍 Dashboard data received:', resData);
       setData(resData);
@@ -50,7 +50,7 @@ const Dashboard = () => {
     e.preventDefault();
     setAddExpenseError(null);
     try {
-      const response = await fetch('http://localhost:8000/api/expenses/add', {
+      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/data', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -76,7 +76,7 @@ const Dashboard = () => {
 
   const handleNudge = async (studentName) => {
     try {
-      const response = await fetch('http://localhost:8000/api/line/nudge', {
+      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/line/nudge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ student_name: studentName })
@@ -97,7 +97,7 @@ const Dashboard = () => {
     setAiInput('');
 
     try {
-      const response = await fetch('http://localhost:8000/api/ai/chat', {
+      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: aiInput })
