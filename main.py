@@ -341,7 +341,21 @@ async def get_dashboard_summary():
         year3_records = year3_sheet.get_all_values()
         year3_data = year3_records[1:]
         
+        # Get total collected directly from the "ยอดรวมสุทธิ (ยังไม่หักค่าใช้จ่าย)" cell
         total_collected = 0
+        # Find the summary row (look for "ยอดรวมสุทธิ" in column B)
+        for row in year3_records:
+            if len(row) > 1 and "ยอดรวมสุทธิ" in row[1]:
+                # The value is in column C (index 2), let's check adjacent columns too in case it's merged
+                for col_idx in [2, 3, 4, 5, 6, 7, 8]:  # Check columns C to I
+                    if col_idx < len(row):
+                        val_str = str(row[col_idx]).replace('$', '').replace(',', '').strip()
+                        if val_str.replace('.', '',1).isdigit():
+                            total_collected = float(val_str)
+                            print(f"✅ Found total collected from summary cell: {total_collected} ฿")
+                            break
+                break
+        
         paid_count = 0
         pending_count = 0
         students_list = []
@@ -373,7 +387,6 @@ async def get_dashboard_summary():
             
             status = "paid" if total_paid >= 300 else "pending"
             if total_paid > 0:
-                total_collected += total_paid
                 paid_count += 1
                 if len(recent_tx) < 5:
                     recent_tx.append({
