@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Dashboard for Food Engineering Treasurer Bot",
   "private": true,
+  "homepage": "https://nitikornunan-stack.github.io/food-eng-treasurer",
   "dependencies": {
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
@@ -10,11 +11,14 @@
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.0.0",
+    "gh-pages": "^6.3.0",
     "vite": "^4.3.9"
   },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "predeploy": "npm run build",
+    "deploy": "gh-pages -d dist"
   }
 }
