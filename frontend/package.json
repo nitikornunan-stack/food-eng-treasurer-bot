@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Dashboard for Food Engineering Treasurer Bot",
   "private": true,
-  "homepage": "https://nitikornunan-stack.github.io/food-eng-treasurer",
+  "homepage": "https://nitikornunan-stack.github.io/food-eng-treasurer-bot",
   "dependencies": {
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
