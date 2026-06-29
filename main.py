@@ -524,10 +524,11 @@ async def ai_chat(request: AIChatRequest):
             if not student_name or "ยอดรวม" in student_name:
                 continue
             status_col = row[2].strip() if len(row) > 2 else ""
-            if "50 : ลาออก" in status_col or "61 : " in status_col:
+            if "ลาออก" in status_col or "พ้นสภาพ" in status_col or status_col.startswith("50") or status_col.startswith("61"):
                 continue
+            # 🌟 FIX: Check ALL columns from index 3 onwards
             total_paid = 0
-            for col_idx in [3,4,5]:
+            for col_idx in range(3, len(row)):
                 val_str = row[col_idx].strip() if col_idx < len(row) else ""
                 if val_str.replace('.','',1).isdigit():
                     total_paid += float(val_str)
