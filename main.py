@@ -195,7 +195,8 @@ def update_individual_income(tab_name: str, sender_name: str, month: str, amount
 
         # Smart auto-fill logic (NEVER touch column 3!)
         remaining_money = amount
-        target_columns = [4,5,6] if tab_name in ["ปี3", "ปี4"] else list(range(4,12))
+        # Use ALL columns from D (index 4) onwards! (columns 4,5,6,... until end)
+        target_columns = list(range(4, len(records[0]) + 1)) if records else []
         filled_details = []
 
         print(f"🔍 Target columns for {tab_name}: {target_columns}")
@@ -219,7 +220,9 @@ def update_individual_income(tab_name: str, sender_name: str, month: str, amount
                 new_val = current_value + pay
                 worksheet.update_cell(row_to_update, col_idx, new_val)
                 remaining_money -= pay
-                filled_details.append(f"คอลัมน์ {col_idx} เพิ่ม {pay}฿")
+                # Get column name from header row!
+                col_name = records[0][col_idx-1].strip() if col_idx <= len(records[0]) else f"คอลัมน์ {col_idx}"
+                filled_details.append(f"{col_name} เพิ่ม {pay}฿")
                 print(f"💸 Updated cell (row {row_to_update}, col {col_idx}) with {new_val}")
 
         if not filled_details:
@@ -274,39 +277,26 @@ def handle_image(event):
 @app.get("/api/dashboard/summary")
 async def get_dashboard_summary():
     try:
-        # --- Expenses & Chart Data ---
+        # 1. คำนวณรายจ่ายทั้งหมดจากแท็บ "รายจ่าย"
         expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
         all_expenses = expense_sheet.get_all_records()
-        print(f"🔍 All expense records: {len(all_expenses)} rows found")
-        
         total_expense = 0
         category_map = {}
         
-        if all_expenses:
-            print(f"🔍 First expense item keys: {list(all_expenses[0].keys())}")
-        
-        for item_idx, item in enumerate(all_expenses):
-            # Clean all keys (remove leading/trailing spaces from Google Sheet headers)
+        for item in all_expenses:
             clean_item = {str(k).strip(): v for k, v in item.items()}
-            print(f"  Processing expense row {item_idx+2}: {clean_item}")
-            
-            # Find cost key (try various possibilities)
             cost_str = "0"
             for key in clean_item.keys():
                 if "ค่าใช้จ่าย" in key or "cost" in key.lower():
                     cost_str = str(clean_item.get(key, "0"))
                     break
-            
-            # Remove any special characters: $, commas, etc.
             cost_str = cost_str.replace('$', '').replace(',', '').strip()
             
-            # Find category key (try various possibilities)
             category = "อื่นๆ"
             for key in clean_item.keys():
                 if "หมวดหมู่" in key or "category" in key.lower():
                     cat_val = str(clean_item.get(key, "")).strip()
-                    if cat_val:
-                        category = cat_val
+                    if cat_val: category = cat_val
                     break
             
             try:
@@ -314,88 +304,76 @@ async def get_dashboard_summary():
                 if cost > 0:
                     total_expense += cost
                     category_map[category] = category_map.get(category, 0.0) + cost
-                    print(f"    Added {cost} to category '{category}'")
-            except ValueError as e:
-                print(f"    Skipping row: Could not parse cost '{cost_str}' - {e}")
+            except ValueError:
                 continue
         
-        # Format chart data properly
-        chart_data = []
-        for cat, val in category_map.items():
-            chart_data.append({"name": cat, "value": round(val, 2)})
+        chart_data = [{"name": cat, "value": round(val, 2)} for cat, val in category_map.items()]
         
-        print(f"🔍 Chart data prepared: {chart_data}")
+        # 2. 🌟 ระบบฉลาดรอบด้าน: วนลูปดึงยอดเงินคลังรวมจากทุกชั้นปี (ปี 1 - ปี 4)
+        total_collected_all_years = 0
+        year_progress = {}
         
-        # --- Year 3 Data ---
-        year3_sheet = sheet.worksheet(TAB_MAPPING["year3"])
-        year3_records = year3_sheet.get_all_values()
-        year3_data = year3_records[1:]
-        
-        # Get total collected directly from the "ยอดรวมสุทธิ (ยังไม่หักค่าใช้จ่าย)" cell
-        total_collected = 0
-        # Find the summary row (look for "ยอดรวมสุทธิ" in column B)
-        for row in year3_records:
-            if len(row) > 1 and "ยอดรวมสุทธิ" in row[1]:
-                # In the Google Sheet, the value is in column D (index 3)
-                if len(row) > 3:
-                    val_str = str(row[3]).replace('$', '').replace(',', '').strip()
-                    if val_str.replace('.', '', 1).isdigit():
-                        total_collected = float(val_str)
-                        print(f"✅ Found total collected from column D (index 3): {total_collected} ฿")
-                        break
-                break
-        
+        # ดึงข้อมูลเพื่อแสดงผลละเอียดในแดชบอร์ด (ขอยึดปี 3 เป็นหลักตามหน้าบ้านเดิมของปลื้มก่อน)
+        target_view_tab = "ปี3"
         paid_count = 0
         pending_count = 0
         students_list = []
         recent_tx = []
         
-        for idx, row in enumerate(year3_data):
-            if len(row) < 2:
-                continue
+        for year_key in ["year1", "year2", "year3", "year4"]:
+            actual_tab_name = TAB_MAPPING[year_key]
+            y_sheet = sheet.worksheet(actual_tab_name)
+            y_records = y_sheet.get_all_values()
             
-            student_name = row[1].strip()
-            student_id = row[0].strip() if len(row) > 0 else "N/A"
+            # หารายรับรวมของแท็บนั้นจากบรรทัด "ยอดรวมสุทธิ"
+            for row in y_records:
+                if len(row) > 1 and "ยอดรวมสุทธิ" in row[1]:
+                    if len(row) > 3:
+                        val_str = str(row[3]).replace('$', '').replace(',', '').strip()
+                        if val_str.replace('.', '', 1).isdigit():
+                            total_collected_all_years += float(val_str)
+                            print(f"✅ Found total for {actual_tab_name} from column D: {float(val_str)} ฿")
+                            break
             
-            # Skip summary/empty rows
-            if "ยอดรวม" in student_name or not student_name:
-                continue
-            
-            # Skip "ไม่ต้องจ่าย" students (check column C - index 2)
-            status_col = row[2].strip() if len(row) > 2 else ""
-            if "ไม่ต้องจ่าย" in status_col or status_col.startswith("50") or status_col.startswith("61"):
-                print(f"  Skipping student {student_name} (marked as ไม่ต้องจ่าย: {status_col})")
-                continue
-            
-            # Calculate total paid from columns D, E, F (indices 3,4,5)
-            total_paid = 0
-            for col_idx in [3, 4, 5]:
-                val_str = row[col_idx].strip() if col_idx < len(row) else ""
-                if val_str.replace('.', '', 1).isdigit():
-                    total_paid += float(val_str)
-            
-            status = "paid" if total_paid >= 300 else "pending"
-            if total_paid > 0:
-                paid_count += 1
-                if len(recent_tx) < 5:
-                    recent_tx.append({
-                        "name": student_name,
-                        "amount": total_paid,
-                        "month": "สะสม",
-                        "status": "Verified"
+            # เจาะลึกข้อมูลรายคนของ ปี 3 เพื่อส่งไปแสดงในลิสต์หน้าเว็บบอร์ด
+            if actual_tab_name == target_view_tab:
+                for idx, row in enumerate(y_records[1:]):
+                    if len(row) < 2 or not row[1].strip() or "ยอดรวม" in row[1]:
+                        continue
+                    
+                    status_col = row[2].strip() if len(row) > 2 else ""
+                    if "ลาออก" in status_col or "พ้นสภาพ" in status_col or "50" in status_col or "61" in status_col:
+                        continue
+                    
+                    # แก้ไข: คำนวณเงินจากทุกคอลัมน์ที่เป็นตัวเลขตั้งแต่คอลัมน์ D (index 3) เป็นต้นไป
+                    total_paid = 0
+                    for col_val in row[3:]:
+                        val_clean = col_val.strip().replace(',', '')
+                        if val_clean.replace('.', '', 1).isdigit():
+                            total_paid += float(val_clean)
+                    
+                    status = "paid" if total_paid >= 300 else "pending"
+                    if total_paid > 0:
+                        paid_count += 1
+                        if len(recent_tx) < 5:
+                            recent_tx.append({
+                                "name": row[1].strip(),
+                                "amount": total_paid,
+                                "month": "สะสม",
+                                "status": "Verified"
+                            })
+                    else:
+                        pending_count += 1
+                    
+                    students_list.append({
+                        "id": row[0].strip(),
+                        "name": row[1].strip(),
+                        "total_paid": total_paid,
+                        "status": status
                     })
-            else:
-                pending_count +=1
-            
-            students_list.append({
-                "id": student_id,
-                "name": student_name,
-                "total_paid": total_paid,
-                "status": status
-            })
         
         return {
-            "total_collected": total_collected,
+            "total_collected": total_collected_all_years,
             "total_expense_summary": total_expense,
             "paid_count": paid_count,
             "pending_count": pending_count,
@@ -406,6 +384,8 @@ async def get_dashboard_summary():
         
     except Exception as e:
         print(f"❌ Summary endpoint error: {str(e)}")
+        import traceback
+        traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
 
 @app.post("/api/expenses/add")
