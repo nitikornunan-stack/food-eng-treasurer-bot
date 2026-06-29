@@ -50,7 +50,7 @@ const Dashboard = () => {
     e.preventDefault();
     setAddExpenseError(null);
     try {
-      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/data', {
+      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/expenses/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -170,6 +170,22 @@ const Dashboard = () => {
               {refreshing ? '🔄 กำลังอัปเดต...' : '🔄 อัปเดตข้อมูล'}
             </button>
           </header>
+
+          {/* Mini Status Summary */}
+          <section className="mini-status-summary">
+            <div className="status-progress-bar">
+              <div className="progress-text">
+                <span>📊 ความคืบหน้าการเก็บเงินคลัง (ปี 3)</span>
+                <span>{data.paid_count} / {data.students.length} คน</span>
+              </div>
+              <div className="progress-line-bg">
+                <div 
+                  className="progress-line-fill" 
+                  style={{ width: `${(data.paid_count / (data.students.length || 1)) * 100}%` }}
+                ></div>
+              </div>
+            </div>
+          </section>
 
           {/* KPI Cards */}
           <section className="kpi-grid">

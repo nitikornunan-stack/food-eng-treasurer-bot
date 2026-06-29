@@ -144,19 +144,9 @@ def update_individual_income(tab_name: str, sender_name: str, month: str, amount
         if not records:
             return "❌ ไม่สามารถอ่านข้อมูลได้"
 
+        # We're using smart auto-fill now, so we don't need month-specific column mapping!
+        # Clean month just for logging (optional)
         clean_month = month.replace("เดือน", "").strip()
-        # Select correct column mapping
-        if tab_name in ["ปี3", "ปี4"]:
-            month_col_idx = COLUMN_MAPPING_YEAR3_4.get(clean_month, -1)
-        elif tab_name == "ปี2":
-            month_col_idx = COLUMN_MAPPING_YEAR2.get(clean_month, -1)
-        elif tab_name == "ปี1":
-            month_col_idx = COLUMN_MAPPING_YEAR1.get(clean_month, -1)
-        else:
-            month_col_idx = -1
-        
-        if month_col_idx == -1:
-            return f"❌ ไม่พบคอลัมน์สำหรับเดือน {clean_month}"
 
         # Find the student (with debug prints)
         clean_target_name = re.sub(r'(นาย|นางสาว|\s+)', '', sender_name)
@@ -346,14 +336,13 @@ async def get_dashboard_summary():
         # Find the summary row (look for "ยอดรวมสุทธิ" in column B)
         for row in year3_records:
             if len(row) > 1 and "ยอดรวมสุทธิ" in row[1]:
-                # The value is in column C (index 2), let's check adjacent columns too in case it's merged
-                for col_idx in [2, 3, 4, 5, 6, 7, 8]:  # Check columns C to I
-                    if col_idx < len(row):
-                        val_str = str(row[col_idx]).replace('$', '').replace(',', '').strip()
-                        if val_str.replace('.', '',1).isdigit():
-                            total_collected = float(val_str)
-                            print(f"✅ Found total collected from summary cell: {total_collected} ฿")
-                            break
+                # In the Google Sheet, the value is in column D (index 3)
+                if len(row) > 3:
+                    val_str = str(row[3]).replace('$', '').replace(',', '').strip()
+                    if val_str.replace('.', '', 1).isdigit():
+                        total_collected = float(val_str)
+                        print(f"✅ Found total collected from column D (index 3): {total_collected} ฿")
+                        break
                 break
         
         paid_count = 0
