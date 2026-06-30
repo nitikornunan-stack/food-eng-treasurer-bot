@@ -237,7 +237,7 @@ def update_individual_income(tab_name: str, sender_name: str, month: str, amount
 async def root():
     return {"message": "Food Engineering Treasurer Bot API", "status": "online"}
 
-@app.post("/webhook/line")
+@app.post("/webhook")
 async def line_webhook(request: Request, x_line_signature: str = Header(None)):
     body = await request.body()
     try:
