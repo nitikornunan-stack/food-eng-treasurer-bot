@@ -248,6 +248,84 @@ body {
   text-shadow: 0 0 10px rgba(255,140,0,0.4);
 }
 
+/* Vault Management Styles */
+.vault-display {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.vault-edit-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+}
+
+.vault-input {
+  padding: 10px 16px;
+  border-radius: 12px;
+  border: 2px solid rgba(45,212,191,0.2);
+  background: var(--dark-bg);
+  color: var(--text-white);
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 700;
+  width: 120px;
+  text-align: center;
+}
+
+.vault-input:focus {
+  outline: none;
+  border-color: var(--primary-orange);
+  box-shadow: 0 0 10px rgba(255,140,0,0.3);
+}
+
+.btn-save {
+  padding: 10px 20px;
+  background: var(--success-green);
+  border: none;
+  border-radius: 12px;
+  color: #000;
+  font-family: inherit;
+  font-weight: 700;
+  font-size: 14px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+}
+
+.btn-save:hover {
+  transform: scale(1.05);
+  box-shadow: 0 0 15px rgba(45,212,191,0.4);
+}
+
+.btn-edit-vault {
+  padding: 6px 12px;
+  background: rgba(255,140,0,0.2);
+  border: 2px solid var(--primary-orange);
+  border-radius: 10px;
+  color: var(--primary-orange);
+  font-family: inherit;
+  font-weight: 700;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+}
+
+.btn-edit-vault:hover {
+  background: var(--primary-orange);
+  color: #000;
+  transform: scale(1.05);
+}
+
+.stat-sub {
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 500;
+  margin-top: 4px;
+}
+
 .status-section {
   display: grid;
   grid-template-columns: 1fr 1fr;
