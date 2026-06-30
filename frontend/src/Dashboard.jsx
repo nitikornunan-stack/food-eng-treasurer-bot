@@ -69,7 +69,15 @@ const Dashboard = () => {
       const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/dashboard/summary')
       const resData = await response.json()
       console.log('🔍 Dashboard data received:', resData)
-      setData(resData)
+      setData({
+        total_collected: resData.total_collected || 0,
+        total_expense_summary: resData.total_expense_summary || 0,
+        paid_count: resData.paid_count || 0,
+        pending_count: resData.pending_count || 0,
+        students: resData.students || [],
+        expense_chart_data: resData.expense_chart_data || [],
+        expenses: resData.expenses || []
+      })
     } catch (err) {
       console.error('❌ Error fetching dashboard data:', err)
       setAddExpenseError('ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้')
