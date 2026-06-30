@@ -386,154 +386,87 @@ def handle_image(event):
 @app.get("/api/dashboard/summary")
 async def get_dashboard_summary():
     try:
-        # --- Expenses & Chart Data ---
-        expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
-        all_expenses = expense_sheet.get_all_records()
-        print(f"🔍 All expense records: {len(all_expenses)} rows found")
+        # เปิด Spreadsheet หลัก
+        sheet = gc.open_by_key(SPREADSHEET_ID)
         
-        total_expense = 0
-        category_map = {}
-        
-        if all_expenses:
-            print(f"🔍 First expense item keys: {list(all_expenses[0].keys())}")
-        
-        for item_idx, item in enumerate(all_expenses):
-            # Clean all keys (remove leading/trailing spaces from Google Sheet headers)
-            clean_item = {str(k).strip(): v for k, v in item.items()}
-            print(f"  Processing expense row {item_idx+2}: {clean_item}")
-            
-            # Find cost key (try various possibilities)
-            cost_str = "0"
-            for key in clean_item.keys():
-                if "ค่าใช้จ่าย" in key or "cost" in key.lower():
-                    cost_str = str(clean_item.get(key, "0"))
-                    break
-            
-            # Remove any special characters: $, commas, etc.
-            cost_str = cost_str.replace('$', '').replace(',', '').strip()
-            
-            # Find category key (try various possibilities)
-            category = "อื่นๆ"
-            for key in clean_item.keys():
-                if "หมวดหมู่" in key or "category" in key.lower():
-                    cat_val = str(clean_item.get(key, "")).strip()
-                    if cat_val:
-                        category = cat_val
-                    break
-            
-            try:
-                cost = float(cost_str) if cost_str else 0.0
-                if cost > 0:
-                    total_expense += cost
-                    category_map[category] = category_map.get(category, 0.0) + cost
-                    print(f"    Added {cost} to category '{category}'")
-            except ValueError as e:
-                print(f"    Skipping row: Could not parse cost '{cost_str}' - {e}")
-                continue
-        
-        # Format chart data properly
-        chart_data = []
-        for cat, val in category_map.items():
-            chart_data.append({"name": cat, "value": round(val, 2)})
-        
-        print(f"🔍 Chart data prepared: {chart_data}")
-        
-        # --- 🌟 Smart System: Calculate total collected from ALL years (Year 1-4) ---
-        total_collected_all_years = 0
-        year_progress = {}  # Store progress by year
-        
-        # Target view tab for detailed student list (Year 3 as default)
-        target_view_tab = "ปี3"
+        total_collected = 0
         paid_count = 0
         pending_count = 0
-        students_list = []
-        recent_tx = []
         
-        for year_key in ["year1", "year2", "year3", "year4"]:
-            actual_tab_name = TAB_MAPPING[year_key]
-            y_sheet = sheet.worksheet(actual_tab_name)
-            y_records = y_sheet.get_all_values()
-            
-            print(f"🔍 Processing {actual_tab_name} ({year_key})")
-            
-            # Find total collected from "ยอดรวมสุทธิ" row
-            year_total = 0
-            for row in y_records:
-                if len(row) > 1 and "ยอดรวมสุทธิ" in row[1]:
-                    # The value is in column D (index 3)
-                    if len(row) > 3:
-                        val_str = str(row[3]).replace('$', '').replace(',', '').strip()
-                        if val_str.replace('.', '', 1).isdigit():
-                            year_total = float(val_str)
-                            total_collected_all_years += year_total
-                            print(f"  ✅ {actual_tab_name} total: {year_total} ฿")
-                            break
-                    break
-            
-            year_progress[year_key] = year_total
-            
-            # Deep dive into Year 3 for detailed student list
-            if actual_tab_name == target_view_tab:
-                for idx, row in enumerate(y_records[1:], start=2):
-                    if len(row) < 2 or not row[1].strip() or "ยอดรวม" in row[1]:
+        # วนลูปสแกนข้อมูลจากครบทุกชั้นปี ไม่เจาะจงแท็บเดียวอีกต่อไป!
+        year_tabs = ["ปี1", "ปี2", "ปี3", "ปี4"]
+        for tab_name in year_tabs:
+            try:
+                worksheet = sheet.worksheet(tab_name)
+                records = worksheet.get_all_records()
+                
+                for row in records:
+                    # หาคอลัมน์ผลรวมรายบุคคลตามหัวตารางจริงของชีตปลื้ม
+                    individual_total = row.get("รวมยอดทั้งหมดรายบุคคล ปี1") or row.get("ยอดรวมรายบุคคลทั้งหมด ปี2") or row.get("ยอดรวมรายบุคคลทั้งหมด ปี3") or row.get("ยอดรวมรายบุคคลทั้งหมด ปี4") or 0
+                    
+                    try:
+                        val = float(str(individual_total).replace(",", "").strip())
+                        total_collected += val
+                        if val > 0:
+                            paid_count += 1
+                        else:
+                            pending_count += 1
+                    except:
                         continue
+            except Exception as tab_err:
+                print(f"⚠️ ไม่พบหรือข้ามแท็บ {tab_name}: {str(tab_err)}")
+                continue
+
+        # ดึงประวัติรายจ่ายจากแท็บ "รายจ่าย"
+        total_expense = 0
+        expenses_list = []
+        chart_data = []
+        try:
+            expense_sheet = sheet.worksheet("รายจ่าย")
+            expense_records = expense_sheet.get_all_records()
+            category_map = {}
+            
+            for r in expense_records:
+                amt = r.get("ค่าใช้จ่าย (ทั้งหมด)") or r.get("ค่าใช้จ่าย") or 0
+                try:
+                    amt_f = float(str(amt).replace("$", "").replace(",", "").strip())
+                    total_expense += amt_f
                     
-                    student_name = row[1].strip()
-                    student_id = row[0].strip() if len(row) > 0 else "N/A"
+                    desc = r.get("TT รายละเอียดค่าใช้จ่าย") or r.get("รายละเอียดค่าใช้จ่าย") or "ไม่ระบุรายละเอียด"
+                    cat = r.get(" หมวดหมู่") or r.get("หมวดหมู่") or "ทั่วไป"
                     
-                    # Skip "ไม่ต้องจ่าย" students (check column C - index 2)
-                    status_col = row[2].strip() if len(row) > 2 else ""
-                    if "ลาออก" in status_col or "พ้นสภาพ" in status_col or status_col.startswith("50") or status_col.startswith("61"):
-                        print(f"  Skipping student {student_name} (status: {status_col})")
-                        continue
-                    
-                    # 🌟 FIX: Calculate total paid from ALL numeric columns starting from D (index 3)
-                    total_paid = 0
-                    for col_idx in range(3, len(row)):  # Check all columns from index 3 onwards
-                        val_clean = row[col_idx].strip().replace(',', '') if col_idx < len(row) else ""
-                        if val_clean.replace('.', '', 1).isdigit():
-                            total_paid += float(val_clean)
-                    
-                    status = "paid" if total_paid >= 300 else "pending"
-                    if total_paid > 0:
-                        paid_count += 1
-                        if len(recent_tx) < 5:
-                            recent_tx.append({
-                                "name": student_name,
-                                "amount": total_paid,
-                                "month": "สะสม",
-                                "status": "Verified"
-                            })
-                    else:
-                        pending_count += 1
-                    
-                    students_list.append({
-                        "id": student_id,
-                        "name": student_name,
-                        "total_paid": total_paid,
-                        "status": status
+                    expenses_list.append({
+                        "description": desc,
+                        "category": cat,
+                        "amount": amt_f
                     })
-        
-        print(f"🔍 Total collected from ALL years: {total_collected_all_years} ฿")
-        print(f"🔍 Year breakdown: {year_progress}")
-        print(f"🔍 Paid count: {paid_count}, Pending count: {pending_count}")
-        
+                    
+                    # Build chart data
+                    category_map[cat] = category_map.get(cat, 0.0) + amt_f
+                except:
+                    continue
+            
+            # Format chart data
+            for cat, val in category_map.items():
+                chart_data.append({"name": cat, "value": round(val, 2)})
+                
+        except Exception as expense_err:
+            print(f"⚠️ ไม่พบหรือข้ามแท็บ รายจ่าย: {str(expense_err)}")
+
         return {
-            "total_collected": total_collected_all_years,  # 🌟 Smart: Total from ALL years!
+            "total_collected": total_collected,
             "total_expense_summary": total_expense,
             "paid_count": paid_count,
             "pending_count": pending_count,
-            "recent_transactions": recent_tx,
-            "students": students_list,
-            "expense_chart_data": chart_data,
-            "year_breakdown": year_progress  # Additional data for frontend
+            "expenses": expenses_list,
+            "expense_chart_data": chart_data
         }
         
     except Exception as e:
         print(f"❌ Summary endpoint error: {str(e)}")
         import traceback
         traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/expenses/add")
 async def add_expense(expense: ExpenseEntry):
