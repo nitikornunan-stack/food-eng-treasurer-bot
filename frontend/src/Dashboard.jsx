@@ -19,7 +19,8 @@ const Dashboard = () => {
     pending_count: 0,
     students: [],
     expense_chart_data: [],
-    expenses: []
+    expenses: [],
+    starting_cash: 0
   })
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -34,33 +35,13 @@ const Dashboard = () => {
   const [aiInput, setAiInput] = useState('')
   const [aiLoading, setAiLoading] = useState(false)
 
-  // Local Vault Management State
-  const [initialVaultAsset, setInitialVaultAsset] = useState(50000)
+  // Vault Management State
   const [isEditingVault, setIsEditingVault] = useState(false)
-  const [vaultInput, setVaultInput] = useState('50000')
+  const [vaultInput, setVaultInput] = useState('')
+  const [vaultLoading, setVaultLoading] = useState(false)
 
-  // Local Expense Tracking State
-  const [localExpenses, setLocalExpenses] = useState([])
-
-  // Calculate local totals
-  const localTotalExpense = localExpenses.reduce((sum, item) => sum + parseFloat(item.amount || 0), 0)
-  const localRemainingVault = initialVaultAsset - localTotalExpense
-
-  // Get local chart data
-  const getLocalChartData = () => {
-    const categoryMap = {}
-    localExpenses.forEach(item => {
-      if (categoryMap[item.category]) {
-        categoryMap[item.category] += parseFloat(item.amount || 0)
-      } else {
-        categoryMap[item.category] = parseFloat(item.amount || 0)
-      }
-    })
-    return Object.keys(categoryMap).map(key => ({
-      name: key,
-      value: categoryMap[key]
-    }))
-  }
+  // Calculate total available in vault
+  const totalAvailable = (data.starting_cash || 0) + (data.total_collected || 0) - (data.total_expense_summary || 0)
 
   const fetchData = async () => {
     setRefreshing(true)
@@ -76,8 +57,11 @@ const Dashboard = () => {
         pending_count: resData.pending_count || 0,
         students: resData.students || [],
         expense_chart_data: resData.expense_chart_data || [],
-        expenses: resData.expenses || []
+        expenses: resData.expenses || [],
+        starting_cash: resData.starting_cash || 0
       })
+      // Update vault input with current starting cash
+      setVaultInput((resData.starting_cash || 0).toString())
     } catch (err) {
       console.error('❌ Error fetching dashboard data:', err)
       setAddExpenseError('ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้')
@@ -87,20 +71,35 @@ const Dashboard = () => {
     }
   }
 
+  // Handle vault update with backend sync
+  const handleUpdateVault = async (e) => {
+    e.preventDefault()
+    setVaultLoading(true)
+    try {
+      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/starting-cash/set', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: parseFloat(vaultInput) || 0 })
+      })
+      if (response.ok) {
+        setIsEditingVault(false)
+        fetchData() // Refresh to get updated data
+      } else {
+        const errData = await response.json()
+        alert(errData.detail || 'ไม่สามารถอัปเดตเงินเริ่มต้นได้')
+      }
+    } catch (err) {
+      console.error('❌ Error updating vault:', err)
+      alert('ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้')
+    } finally {
+      setVaultLoading(false)
+    }
+  }
+
   const handleAddExpense = async (e) => {
     e.preventDefault()
     setAddExpenseError(null)
 
-    // Add to local expenses first (immediate update)
-    const newExpense = {
-      id: Date.now(),
-      description: expenseForm.description,
-      category: expenseForm.category,
-      amount: parseFloat(expenseForm.amount)
-    }
-    setLocalExpenses([newExpense, ...localExpenses])
-
-    // Also try to sync with backend
     try {
       const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/expenses/add', {
         method: 'POST',
@@ -121,17 +120,8 @@ const Dashboard = () => {
       }
     } catch (err) {
       console.error('❌ Error adding expense:', err)
-      setAddExpenseError('บันทึกเฉพาะในเครื่อง (ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์)')
-      setExpenseForm({ description: '', category: '', amount: '' })
-      setShowExpenseModal(false)
+      setAddExpenseError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้')
     }
-  }
-
-  // Handle vault update
-  const handleUpdateVault = (e) => {
-    e.preventDefault()
-    setInitialVaultAsset(parseFloat(vaultInput) || 0)
-    setIsEditingVault(false)
   }
 
   const handleNudge = async (studentName) => {
@@ -293,12 +283,14 @@ const Dashboard = () => {
                           onChange={(e) => setVaultInput(e.target.value)}
                           className="bg-background border-border"
                         />
-                        <Button type="submit" size="sm">บันทึก</Button>
+                        <Button type="submit" size="sm" disabled={vaultLoading}>
+                          {vaultLoading ? 'กำลังบันทึก...' : 'บันทึก'}
+                        </Button>
                       </form>
                     ) : (
                       <div className="flex items-end gap-2 mt-1">
                         <p className="text-3xl font-extrabold text-primary">
-                          {initialVaultAsset.toLocaleString()} ฿
+                          {(data.starting_cash || 0).toLocaleString()} ฿
                         </p>
                         <button
                           onClick={() => setIsEditingVault(true)}
@@ -319,8 +311,8 @@ const Dashboard = () => {
                       <TrendingDown className="w-5 h-5 text-secondary" />
                     </div>
                     <p className="text-xs text-muted-foreground font-medium mb-1">รายจ่ายทั้งหมด</p>
-                    <p className="text-2xl font-bold">{localTotalExpense.toLocaleString()} ฿</p>
-                    <p className="text-xs text-muted-foreground mt-1">จาก {localExpenses.length} รายการ</p>
+                    <p className="text-2xl font-bold">{(data.total_expense_summary || 0).toLocaleString()} ฿</p>
+                    <p className="text-xs text-muted-foreground mt-1">จาก {data.expenses.length} รายการ</p>
                   </CardContent>
                 </Card>
 
@@ -328,19 +320,19 @@ const Dashboard = () => {
                   <CardContent className="p-6">
                     <div className={cn(
                       "p-2 rounded-lg w-fit mb-3",
-                      localRemainingVault >= 0 ? "bg-green-500/10" : "bg-destructive/10"
+                      totalAvailable >= 0 ? "bg-green-500/10" : "bg-destructive/10"
                     )}>
                       <TrendingUp className={cn(
                         "w-5 h-5",
-                        localRemainingVault >= 0 ? "text-green-400" : "text-destructive"
+                        totalAvailable >= 0 ? "text-green-400" : "text-destructive"
                       )} />
                     </div>
                     <p className="text-xs text-muted-foreground font-medium mb-1">เงินคงเหลือ</p>
                     <p className={cn(
                       "text-2xl font-bold",
-                      localRemainingVault >= 0 ? "text-green-400" : "text-destructive"
+                      totalAvailable >= 0 ? "text-green-400" : "text-destructive"
                     )}>
-                      {localRemainingVault.toLocaleString()} ฿
+                      {totalAvailable.toLocaleString()} ฿
                     </p>
                   </CardContent>
                 </Card>
@@ -383,11 +375,11 @@ const Dashboard = () => {
                   <p className="text-sm text-destructive text-center mb-4">{addExpenseError}</p>
                 )}
                 <div className="h-64">
-                  {getLocalChartData().length > 0 ? (
+                  {data.expense_chart_data.length > 0 ? (
                     <ResponsiveContainer width="100%" height="100%">
                       <PieChart>
                         <Pie
-                          data={getLocalChartData()}
+                          data={data.expense_chart_data}
                           cx="50%"
                           cy="50%"
                           innerRadius={50}
@@ -397,7 +389,7 @@ const Dashboard = () => {
                           label={({ name, value }) => `${name}: ${value.toLocaleString()}฿`}
                           labelLine={false}
                         >
-                          {getLocalChartData().map((entry, index) => (
+                          {data.expense_chart_data.map((entry, index) => (
                             <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                           ))}
                         </Pie>
@@ -481,9 +473,9 @@ const Dashboard = () => {
                     >
                       <div className="flex-1">
                         <p className="font-semibold">{student.name}</p>
-                        <p className="text-xs text-muted-foreground">{student.id}</p>
+                        <p className="text-xs text-muted-foreground">{student.year}</p>
                         <p className="text-sm font-medium mt-1">
-                          ยอดจ่าย: {student.total_paid?.toLocaleString() || 0} / 300 ฿
+                          ยอดจ่าย: {(student.amount_paid || 0).toLocaleString()} ฿
                         </p>
                       </div>
                       <div className="flex flex-col items-end gap-2">
@@ -491,7 +483,7 @@ const Dashboard = () => {
                           variant={student.status === 'paid' ? 'secondary' : 'destructive'}
                           className="text-xs"
                         >
-                          {student.status === 'paid' ? '✅ จ่ายครบ' : '⏳ ค้างจ่าย'}
+                          {student.status === 'paid' ? '✅ จ่ายแล้ว' : '⏳ ค้างจ่าย'}
                         </Badge>
                         {student.status === 'pending' && (
                           <Button

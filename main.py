@@ -125,6 +125,9 @@ class NudgeStudentRequest(BaseModel):
 class AIChatRequest(BaseModel):
     message: str
 
+class StartingCashRequest(BaseModel):
+    amount: float
+
 # ==========================
 # 3. Core Functions
 # ==========================
@@ -392,27 +395,59 @@ async def get_dashboard_summary():
         total_collected = 0
         paid_count = 0
         pending_count = 0
+        students = []
         
         # วนลูปสแกนข้อมูลจากครบทุกชั้นปี ไม่เจาะจงแท็บเดียวอีกต่อไป!
         year_tabs = ["ปี1", "ปี2", "ปี3", "ปี4"]
         for tab_name in year_tabs:
             try:
                 worksheet = sheet.worksheet(tab_name)
-                records = worksheet.get_all_records()
+                records = worksheet.get_all_values()  # Use get_all_values for more control
+                headers = records[0] if records else []
                 
-                for row in records:
-                    # หาคอลัมน์ผลรวมรายบุคคลตามหัวตารางจริงของชีตปลื้ม
-                    individual_total = row.get("รวมยอดทั้งหมดรายบุคคล ปี1") or row.get("ยอดรวมรายบุคคลทั้งหมด ปี2") or row.get("ยอดรวมรายบุคคลทั้งหมด ปี3") or row.get("ยอดรวมรายบุคคลทั้งหมด ปี4") or 0
-                    
-                    try:
-                        val = float(str(individual_total).replace(",", "").strip())
-                        total_collected += val
-                        if val > 0:
-                            paid_count += 1
-                        else:
-                            pending_count += 1
-                    except:
+                for row_idx, row in enumerate(records[1:], 2):  # Skip header, start from row 2
+                    if len(row) < 2:
                         continue
+                    
+                    student_name = row[1].strip()
+                    if not student_name or "ยอดรวม" in student_name or "รวม" in student_name:
+                        continue
+                    
+                    # Skip status column
+                    status = row[2].strip() if len(row) > 2 else ""
+                    if "ลาออก" in status or "พ้นสภาพ" in status:
+                        continue
+                    
+                    # Calculate total paid by this student
+                    total_paid = 0
+                    for col_idx in range(3, len(row)):
+                        val_str = row[col_idx].strip()
+                        try:
+                            if val_str:
+                                val = float(val_str.replace(",", "").replace("฿", "").strip())
+                                total_paid += val
+                        except:
+                            continue
+                    
+                    # Add to total collected
+                    total_collected += total_paid
+                    
+                    # Determine status
+                    is_paid = total_paid > 0
+                    if is_paid:
+                        paid_count += 1
+                    else:
+                        pending_count += 1
+                    
+                    # Add to students list
+                    students.append({
+                        "id": f"{tab_name}-{row_idx}",
+                        "name": student_name,
+                        "year": tab_name,
+                        "amount_paid": total_paid,
+                        "status": "paid" if is_paid else "pending"
+                    })
+                    
             except Exception as tab_err:
                 print(f"⚠️ ไม่พบหรือข้ามแท็บ {tab_name}: {str(tab_err)}")
                 continue
@@ -452,6 +487,23 @@ async def get_dashboard_summary():
                 
         except Exception as expense_err:
             print(f"⚠️ ไม่พบหรือข้ามแท็บ รายจ่าย: {str(expense_err)}")
+        
+        # Get starting cash (try to find from "รายจ่าย" sheet or use default)
+        starting_cash = 0
+        try:
+            expense_sheet = sheet.worksheet("รายจ่าย")
+            expense_records = expense_sheet.get_all_records()
+            for r in expense_records:
+                desc = str(r.get("TT รายละเอียดค่าใช้จ่าย", "") or r.get("รายละเอียดค่าใช้จ่าย", "")).strip()
+                if "เงินเริ่มต้น" in desc or "เริ่มต้น" in desc:
+                    amt = r.get("ค่าใช้จ่าย (ทั้งหมด)") or r.get("ค่าใช้จ่าย") or 0
+                    try:
+                        starting_cash = float(str(amt).replace("$", "").replace(",", "").strip())
+                    except:
+                        pass
+                    break
+        except Exception as cash_err:
+            print(f"⚠️ ไม่พบเงินเริ่มต้น: {str(cash_err)}")
 
         return {
             "total_collected": total_collected,
@@ -459,7 +511,9 @@ async def get_dashboard_summary():
             "paid_count": paid_count,
             "pending_count": pending_count,
             "expenses": expenses_list,
-            "expense_chart_data": chart_data
+            "expense_chart_data": chart_data,
+            "students": students,
+            "starting_cash": starting_cash
         }
         
     except Exception as e:
@@ -522,6 +576,50 @@ async def nudge_student(request: NudgeStudentRequest):
             }
     except Exception as e:
         print(f"❌ Error nudging student: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+
+@app.post("/api/starting-cash/set")
+async def set_starting_cash(request: StartingCashRequest):
+    try:
+        expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
+        all_values = expense_sheet.get_all_values()
+        header_row = all_values[0] if all_values else []
+        
+        # Find if there's already a starting cash row
+        found_row = -1
+        for idx, row in enumerate(all_values):
+            if idx == 0:
+                continue  # Skip header
+            desc = str(row[0] if len(row) > 0 else "").strip()
+            if "เงินเริ่มต้น" in desc or "เริ่มต้น" in desc:
+                found_row = idx + 1  # Convert to 1-indexed
+                break
+        
+        # Prepare row data
+        row_data = ["" for _ in range(len(header_row))]
+        for col_idx, header in enumerate(header_row):
+            clean_header = header.strip()
+            if clean_header == "วันที่" or clean_header == "Date":
+                row_data[col_idx] = datetime.now().strftime("%d/%m/%Y")
+            elif clean_header == "รายละเอียด" or clean_header == "Description":
+                row_data[col_idx] = "เงินเริ่มต้นในคลัง"
+            elif clean_header == "หมวดหมู่" or clean_header == "Category":
+                row_data[col_idx] = "เงินทุน"
+            elif "ค่าใช้จ่าย" in clean_header or "cost" in clean_header.lower():
+                row_data[col_idx] = request.amount
+        
+        if found_row != -1:
+            # Update existing row
+            expense_sheet.update(f"A{found_row}:{chr(64 + len(header_row))}{found_row}", [row_data])
+        else:
+            # Append new row
+            expense_sheet.append_row(row_data)
+        
+        return {"success": True, "message": "บันทึกเงินเริ่มต้นสำเร็จ"}
+    except Exception as e:
+        print(f"❌ Error setting starting cash: {str(e)}")
+        import traceback
+        traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
 
 @app.post("/api/ai/chat")
