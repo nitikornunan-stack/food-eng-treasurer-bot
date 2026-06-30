@@ -1,17 +1,716 @@
-import React from 'react'
+import React, { useState, useEffect } from 'react'
+import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts'
+import { RefreshCw, Plus, MessageSquare, Users, DollarSign, TrendingDown, TrendingUp, Wallet, Menu } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { cn } from '@/lib/utils'
+
+const COLORS = ['#ff8c00', '#2dd4bf', '#00bcd4', '#ff6384', '#ffce56', '#8dd3c7', '#ffffb3', '#bebada']
 
 const Dashboard = () => {
-  console.log('Dashboard component rendered!')
-  
+  const [activeTab, setActiveTab] = useState('dashboard')
+  const [data, setData] = useState({
+    total_collected: 0,
+    total_expense_summary: 0,
+    paid_count: 0,
+    pending_count: 0,
+    students: [],
+    expense_chart_data: [],
+    expenses: []
+  })
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [searchTerm, setSearchTerm] = useState('')
+  const [studentTab, setStudentTab] = useState('all')
+  const [showExpenseModal, setShowExpenseModal] = useState(false)
+  const [expenseForm, setExpenseForm] = useState({ description: '', category: '', amount: '' })
+  const [addExpenseError, setAddExpenseError] = useState(null)
+
+  // AI Chat state
+  const [aiMessages, setAiMessages] = useState([])
+  const [aiInput, setAiInput] = useState('')
+  const [aiLoading, setAiLoading] = useState(false)
+
+  // Local Vault Management State
+  const [initialVaultAsset, setInitialVaultAsset] = useState(50000)
+  const [isEditingVault, setIsEditingVault] = useState(false)
+  const [vaultInput, setVaultInput] = useState('50000')
+
+  // Local Expense Tracking State
+  const [localExpenses, setLocalExpenses] = useState([])
+
+  // Calculate local totals
+  const localTotalExpense = localExpenses.reduce((sum, item) => sum + parseFloat(item.amount || 0), 0)
+  const localRemainingVault = initialVaultAsset - localTotalExpense
+
+  // Get local chart data
+  const getLocalChartData = () => {
+    const categoryMap = {}
+    localExpenses.forEach(item => {
+      if (categoryMap[item.category]) {
+        categoryMap[item.category] += parseFloat(item.amount || 0)
+      } else {
+        categoryMap[item.category] = parseFloat(item.amount || 0)
+      }
+    })
+    return Object.keys(categoryMap).map(key => ({
+      name: key,
+      value: categoryMap[key]
+    }))
+  }
+
+  const fetchData = async () => {
+    setRefreshing(true)
+    setAddExpenseError(null)
+    try {
+      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/dashboard/summary')
+      const resData = await response.json()
+      console.log('🔍 Dashboard data received:', resData)
+      setData(resData)
+    } catch (err) {
+      console.error('❌ Error fetching dashboard data:', err)
+      setAddExpenseError('ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้')
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }
+
+  const handleAddExpense = async (e) => {
+    e.preventDefault()
+    setAddExpenseError(null)
+
+    // Add to local expenses first (immediate update)
+    const newExpense = {
+      id: Date.now(),
+      description: expenseForm.description,
+      category: expenseForm.category,
+      amount: parseFloat(expenseForm.amount)
+    }
+    setLocalExpenses([newExpense, ...localExpenses])
+
+    // Also try to sync with backend
+    try {
+      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/expenses/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          description: expenseForm.description,
+          category: expenseForm.category,
+          amount: parseFloat(expenseForm.amount)
+        })
+      })
+      if (response.ok) {
+        setExpenseForm({ description: '', category: '', amount: '' })
+        setShowExpenseModal(false)
+        fetchData()
+      } else {
+        const errData = await response.json()
+        setAddExpenseError(errData.detail || 'ไม่สามารถเพิ่มรายการจ่ายได้')
+      }
+    } catch (err) {
+      console.error('❌ Error adding expense:', err)
+      setAddExpenseError('บันทึกเฉพาะในเครื่อง (ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์)')
+      setExpenseForm({ description: '', category: '', amount: '' })
+      setShowExpenseModal(false)
+    }
+  }
+
+  // Handle vault update
+  const handleUpdateVault = (e) => {
+    e.preventDefault()
+    setInitialVaultAsset(parseFloat(vaultInput) || 0)
+    setIsEditingVault(false)
+  }
+
+  const handleNudge = async (studentName) => {
+    try {
+      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/line/nudge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ student_name: studentName })
+      })
+      const result = await response.json()
+      alert(result.message)
+    } catch (err) {
+      console.error('❌ Error nudging:', err)
+      alert('ไม่สามารถส่งข้อความแจ้งเตือนได้')
+    }
+  }
+
+  const handleAiSend = async () => {
+    if (!aiInput.trim()) return
+    const newMessage = { role: 'user', content: aiInput }
+    setAiMessages(prev => [...prev, newMessage])
+    setAiLoading(true)
+    setAiInput('')
+
+    try {
+      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: aiInput })
+      })
+      const result = await response.json()
+      setAiMessages(prev => [...prev, { role: 'assistant', content: result.response }])
+    } catch (err) {
+      console.error('❌ AI Chat error:', err)
+      setAiMessages(prev => [...prev, { role: 'assistant', content: 'ขออภัย มีปัญหาในการเชื่อมต่อ AI' }])
+    } finally {
+      setAiLoading(false)
+    }
+  }
+
+  const filteredStudents = data.students.filter(student => {
+    const matchesSearch = student.name.toLowerCase().includes(searchTerm.toLowerCase())
+    if (studentTab === 'all') return matchesSearch
+    return matchesSearch && student.status === studentTab
+  })
+
+  useEffect(() => {
+    fetchData()
+  }, [])
+
+  if (loading) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[80vh] gap-4">
+        <div className="animate-float text-4xl">🤖</div>
+        <p className="text-muted-foreground">กำลังโหลดข้อมูล...</p>
+      </div>
+    )
+  }
+
   return (
-    <div style={{
-      padding: '20px',
-      color: 'white',
-      backgroundColor: '#021510',
-      minHeight: '100vh'
-    }}>
-      <h1 style={{ color: '#ff8c00' }}>Food Eng Treasurer Dashboard</h1>
-      <p>Test - หน้านี้ควรจะเห็นแล้ว!</p>
+    <div className="min-h-screen bg-background">
+      <div className="max-w-md mx-auto px-4 pb-32">
+        {/* Top Tab Navigation */}
+        <div className="sticky top-0 bg-background pt-4 pb-2 z-40">
+          <div className="flex gap-2 bg-muted p-2 rounded-2xl border border-border">
+            <button
+              onClick={() => setActiveTab('dashboard')}
+              className={cn(
+                "flex-1 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
+                activeTab === 'dashboard'
+                  ? "bg-primary text-primary-foreground shadow-lg"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              📊 แดชบอร์ด
+            </button>
+            <button
+              onClick={() => setActiveTab('summary')}
+              className={cn(
+                "flex-1 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
+                activeTab === 'summary'
+                  ? "bg-primary text-primary-foreground shadow-lg"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              📋 สรุปยอด
+            </button>
+            <button
+              onClick={() => setActiveTab('ai')}
+              className={cn(
+                "flex-1 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
+                activeTab === 'ai'
+                  ? "bg-primary text-primary-foreground shadow-lg"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              🤖 AI
+            </button>
+          </div>
+        </div>
+
+        {/* Dashboard Tab */}
+        {activeTab === 'dashboard' && (
+          <div className="space-y-6 animate-slide-up">
+            {/* Header */}
+            <div className="text-center pt-4 pb-2">
+              <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 border-2 border-primary/30 mb-3 animate-float">
+                <span className="text-3xl">⚙️🍲</span>
+              </div>
+              <h1 className="text-2xl font-extrabold text-primary tracking-wide drop-shadow-[0_0_8px_rgba(255,140,0,0.5)]">
+                FOOD ENG TREASURER
+              </h1>
+              <p className="text-muted-foreground text-sm mt-1">ระบบแคชบอร์ดเหรัญญิกสาขา</p>
+              <Button
+                onClick={fetchData}
+                disabled={refreshing}
+                variant="default"
+                className="mt-4 gap-2"
+              >
+                <RefreshCw className={cn("w-4 h-4", refreshing && "animate-spin")} />
+                {refreshing ? 'กำลังอัปเดต...' : 'อัปเดตข้อมูล'}
+              </Button>
+            </div>
+
+            {/* Mini Status Summary */}
+            <Card className="border-border">
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between mb-4">
+                  <span className="text-sm font-semibold text-muted-foreground">📊 ความคืบหน้าการเก็บเงิน</span>
+                  <span className="text-sm font-bold">{data.paid_count} / {data.students.length || 0} คน</span>
+                </div>
+                <div className="w-full h-3 bg-secondary/20 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-primary to-secondary rounded-full transition-all duration-500"
+                    style={{
+                      width: `${data.students.length ? (data.paid_count / data.students.length) * 100 : 0}%`
+                    }}
+                  />
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* KPI Cards */}
+            <div className="grid gap-4">
+              <Card className="border-primary/30 animate-glow-pulse" style={{ animationDelay: '0.1s' }}>
+                <CardContent className="p-6">
+                  <div className="flex items-start justify-between">
+                    <div className="p-3 rounded-xl bg-primary/10">
+                      <Wallet className="w-6 h-6 text-primary" />
+                    </div>
+                  </div>
+                  <div className="mt-4">
+                    <p className="text-sm text-muted-foreground font-medium">เงินในคลังเริ่มต้น</p>
+                    {isEditingVault ? (
+                      <form onSubmit={handleUpdateVault} className="flex gap-2 mt-2">
+                        <Input
+                          type="number"
+                          value={vaultInput}
+                          onChange={(e) => setVaultInput(e.target.value)}
+                          className="bg-background border-border"
+                        />
+                        <Button type="submit" size="sm">บันทึก</Button>
+                      </form>
+                    ) : (
+                      <div className="flex items-end gap-2 mt-1">
+                        <p className="text-3xl font-extrabold text-primary">
+                          {initialVaultAsset.toLocaleString()} ฿
+                        </p>
+                        <button
+                          onClick={() => setIsEditingVault(true)}
+                          className="text-xs text-muted-foreground hover:text-primary transition-colors"
+                        >
+                          แก้ไข
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+
+              <div className="grid grid-cols-2 gap-4">
+                <Card style={{ animationDelay: '0.2s' }} className="animate-slide-up">
+                  <CardContent className="p-6">
+                    <div className="p-2 rounded-lg bg-secondary/10 w-fit mb-3">
+                      <TrendingDown className="w-5 h-5 text-secondary" />
+                    </div>
+                    <p className="text-xs text-muted-foreground font-medium mb-1">รายจ่ายทั้งหมด</p>
+                    <p className="text-2xl font-bold">{localTotalExpense.toLocaleString()} ฿</p>
+                    <p className="text-xs text-muted-foreground mt-1">จาก {localExpenses.length} รายการ</p>
+                  </CardContent>
+                </Card>
+
+                <Card style={{ animationDelay: '0.3s' }} className="animate-slide-up">
+                  <CardContent className="p-6">
+                    <div className={cn(
+                      "p-2 rounded-lg w-fit mb-3",
+                      localRemainingVault >= 0 ? "bg-green-500/10" : "bg-destructive/10"
+                    )}>
+                      <TrendingUp className={cn(
+                        "w-5 h-5",
+                        localRemainingVault >= 0 ? "text-green-400" : "text-destructive"
+                      )} />
+                    </div>
+                    <p className="text-xs text-muted-foreground font-medium mb-1">เงินคงเหลือ</p>
+                    <p className={cn(
+                      "text-2xl font-bold",
+                      localRemainingVault >= 0 ? "text-green-400" : "text-destructive"
+                    )}>
+                      {localRemainingVault.toLocaleString()} ฿
+                    </p>
+                  </CardContent>
+                </Card>
+              </div>
+            </div>
+
+            {/* Status Cards */}
+            <div className="grid grid-cols-2 gap-4" style={{ animationDelay: '0.4s' }}>
+              <Card className="border-green-500/30 bg-green-500/5">
+                <CardContent className="p-6 text-center">
+                  <div className="text-2xl mb-2">🟢</div>
+                  <p className="text-sm text-muted-foreground font-medium mb-1">จ่ายแล้ว</p>
+                  <p className="text-3xl font-extrabold text-green-400">{data.paid_count}</p>
+                </CardContent>
+              </Card>
+              <Card className="border-destructive/30 bg-destructive/5">
+                <CardContent className="p-6 text-center">
+                  <div className="text-2xl mb-2">🔴</div>
+                  <p className="text-sm text-muted-foreground font-medium mb-1">ค้างจ่าย</p>
+                  <p className="text-3xl font-extrabold text-destructive">{data.pending_count}</p>
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Expense Chart + Add Expense */}
+            <Card style={{ animationDelay: '0.5s' }} className="animate-slide-up">
+              <CardHeader className="flex flex-row items-center justify-between pb-2">
+                <CardTitle className="text-lg font-bold text-primary">📊 สัดส่วนค่าใช้จ่าย</CardTitle>
+                <Button
+                  onClick={() => setShowExpenseModal(true)}
+                  size="sm"
+                  className="gap-1"
+                >
+                  <Plus className="w-4 h-4" />
+                  เพิ่ม
+                </Button>
+              </CardHeader>
+              <CardContent>
+                {addExpenseError && (
+                  <p className="text-sm text-destructive text-center mb-4">{addExpenseError}</p>
+                )}
+                <div className="h-64">
+                  {getLocalChartData().length > 0 ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={getLocalChartData()}
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={50}
+                          outerRadius={80}
+                          paddingAngle={5}
+                          dataKey="value"
+                          label={({ name, value }) => `${name}: ${value.toLocaleString()}฿`}
+                          labelLine={false}
+                        >
+                          {getLocalChartData().map((entry, index) => (
+                            <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                          ))}
+                        </Pie>
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#062218',
+                            border: '1px solid rgba(45,212,191,0.2)',
+                            borderRadius: '10px'
+                          }}
+                          itemStyle={{ color: '#fff' }}
+                          formatter={(value) => [`${value.toLocaleString()} ฿`, 'จำนวนเงิน']}
+                        />
+                        <Legend verticalAlign="bottom" height={36} iconType="circle" wrapperStyle={{ fontSize: '12px' }} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
+                      <p className="text-sm">ยังไม่มีข้อมูลรายจ่าย</p>
+                      <p className="text-xs mt-1">กดปุ่ม "เพิ่ม" เพื่อเพิ่มรายการ</p>
+                    </div>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Students Section */}
+            <Card style={{ animationDelay: '0.6s' }} className="animate-slide-up">
+              <CardHeader className="pb-3">
+                <div className="flex flex-col gap-3">
+                  <CardTitle className="text-lg font-bold text-primary">👥 รายชื่อเพื่อนร่วมรุ่น</CardTitle>
+                  <Input
+                    type="text"
+                    placeholder="🔍 ค้นหาชื่อ..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="bg-background border-border"
+                  />
+                </div>
+                <div className="flex gap-2 mt-1">
+                  <button
+                    onClick={() => setStudentTab('all')}
+                    className={cn(
+                      "flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all border",
+                      studentTab === 'all'
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    ทั้งหมด
+                  </button>
+                  <button
+                    onClick={() => setStudentTab('paid')}
+                    className={cn(
+                      "flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all border",
+                      studentTab === 'paid'
+                        ? "bg-green-500/20 text-green-400 border-green-500/30"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    จ่ายแล้ว
+                  </button>
+                  <button
+                    onClick={() => setStudentTab('pending')}
+                    className={cn(
+                      "flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all border",
+                      studentTab === 'pending'
+                        ? "bg-destructive/20 text-destructive border-destructive/30"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    ค้างจ่าย
+                  </button>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+                  {filteredStudents.map((student, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center justify-between p-4 rounded-xl bg-secondary/5 border border-border hover:border-secondary/30 transition-all hover:translate-x-1"
+                    >
+                      <div className="flex-1">
+                        <p className="font-semibold">{student.name}</p>
+                        <p className="text-xs text-muted-foreground">{student.id}</p>
+                        <p className="text-sm font-medium mt-1">
+                          ยอดจ่าย: {student.total_paid?.toLocaleString() || 0} / 300 ฿
+                        </p>
+                      </div>
+                      <div className="flex flex-col items-end gap-2">
+                        <Badge
+                          variant={student.status === 'paid' ? 'secondary' : 'destructive'}
+                          className="text-xs"
+                        >
+                          {student.status === 'paid' ? '✅ จ่ายครบ' : '⏳ ค้างจ่าย'}
+                        </Badge>
+                        {student.status === 'pending' && (
+                          <Button
+                            onClick={() => handleNudge(student.name)}
+                            size="sm"
+                            variant="default"
+                            className="text-xs"
+                          >
+                            💬 แจ้งเตือน
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {filteredStudents.length === 0 && (
+                    <div className="text-center py-8 text-muted-foreground">
+                      <p className="text-sm">ไม่พบข้อมูล</p>
+                    </div>
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+        {/* Summary Tab */}
+        {activeTab === 'summary' && (
+          <div className="space-y-6 pt-4 animate-slide-up">
+            <h2 className="text-2xl font-extrabold text-primary text-center">📋 สรุปข้อมูลทั้งหมด</h2>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-lg">💰 สรุปยอด</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="p-4 rounded-lg bg-muted border border-border">
+                  <p className="text-sm text-muted-foreground">เงินในคลังสาขา (ยอดรวมสุทธิ)</p>
+                  <p className="text-2xl font-bold text-primary mt-1">
+                    {data.total_collected.toLocaleString()} ฿
+                  </p>
+                </div>
+                <div className="p-4 rounded-lg bg-muted border border-border">
+                  <p className="text-sm text-muted-foreground">รายจ่ายทั้งหมด</p>
+                  <p className="text-2xl font-bold text-secondary mt-1">
+                    {data.total_expense_summary.toLocaleString()} ฿
+                  </p>
+                </div>
+                <div className="p-4 rounded-lg bg-muted border border-border">
+                  <p className="text-sm text-muted-foreground">เงินคงเหลือ (หลังหักค่าใช้จ่าย)</p>
+                  <p className="text-2xl font-bold mt-1" style={{ color: (data.total_collected - data.total_expense_summary) >= 0 ? '#2dd4bf' : '#ff6b6b' }}>
+                    {(data.total_collected - data.total_expense_summary).toLocaleString()} ฿
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-lg">📊 รายละเอียดค่าใช้จ่าย</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {data.expense_chart_data.length > 0 ? (
+                  <div className="space-y-3">
+                    {data.expense_chart_data.map((item, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between p-3 rounded-lg bg-secondary/5 border border-border"
+                      >
+                        <span className="font-medium">{item.name}</span>
+                        <span className="font-bold text-secondary">{item.value.toLocaleString()} ฿</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-center text-muted-foreground py-8">ไม่มีข้อมูลค่าใช้จ่าย</p>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-lg">⚠️ คนที่ยังค้างจ่าย</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {filteredStudents.filter(s => s.status === 'pending').length > 0 ? (
+                  <div className="space-y-3">
+                    {filteredStudents.filter(s => s.status === 'pending').map((student, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between p-3 rounded-lg bg-destructive/5 border border-destructive/30"
+                      >
+                        <span className="font-semibold">{student.name}</span>
+                        <Button
+                          onClick={() => handleNudge(student.name)}
+                          size="sm"
+                          variant="default"
+                        >
+                          💬 แจ้งเตือน
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-center py-8">
+                    <p className="text-muted-foreground">ทุกคนจ่ายครบแล้ว!</p>
+                    <p className="text-3xl mt-2">🎉</p>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+        {/* AI Chat Tab */}
+        {activeTab === 'ai' && (
+          <div className="pt-4 flex flex-col h-[calc(100vh-8rem)] animate-slide-up">
+            <div className="text-center mb-4">
+              <h2 className="text-xl font-extrabold text-primary">🤖 AI Financial Advisor</h2>
+              <p className="text-muted-foreground text-sm">สอบถามเกี่ยวกับการเงินของสาขา</p>
+            </div>
+
+            <div className="flex-1 overflow-y-auto bg-muted rounded-2xl border border-border p-4 mb-4 space-y-4">
+              {aiMessages.length === 0 && (
+                <div className="text-center text-muted-foreground py-8">
+                  <p className="text-sm">สวัสดี! สามารถสอบถามเกี่ยวกับการเงินของสาขาได้เลยครับ</p>
+                </div>
+              )}
+              {aiMessages.map((msg, idx) => (
+                <div
+                  key={idx}
+                  className={cn(
+                    "max-w-[85%] p-3 rounded-2xl animate-slide-up",
+                    msg.role === 'user'
+                      ? "ml-auto bg-primary text-primary-foreground rounded-br-sm"
+                      : "bg-card border border-border rounded-bl-sm"
+                  )}
+                  style={{ animationDelay: `${idx * 0.1}s` }}
+                >
+                  <p className="text-sm leading-relaxed">{msg.content}</p>
+                </div>
+              ))}
+              {aiLoading && (
+                <div className="bg-card border border-border rounded-2xl rounded-bl-sm max-w-[85%] p-3">
+                  <p className="text-sm">กำลังคิด...</p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex gap-2">
+              <Input
+                type="text"
+                value={aiInput}
+                onChange={(e) => setAiInput(e.target.value)}
+                onKeyPress={(e) => e.key === 'Enter' && handleAiSend()}
+                placeholder="พิมพ์คำถามของคุณ..."
+                className="bg-muted border-border"
+                disabled={aiLoading}
+              />
+              <Button
+                onClick={handleAiSend}
+                disabled={aiLoading}
+                className="gap-1"
+              >
+                ส่ง
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Expense Modal */}
+      <Dialog open={showExpenseModal} onOpenChange={setShowExpenseModal}>
+        <DialogContent className="bg-card border-border">
+          <DialogHeader>
+            <DialogTitle className="text-primary text-xl font-bold">➕ เพิ่มรายการจ่าย</DialogTitle>
+          </DialogHeader>
+          {addExpenseError && (
+            <p className="text-sm text-destructive">{addExpenseError}</p>
+          )}
+          <form onSubmit={handleAddExpense} className="space-y-4">
+            <div className="space-y-2">
+              <label className="text-sm text-muted-foreground font-medium">รายละเอียด</label>
+              <Input
+                type="text"
+                required
+                value={expenseForm.description}
+                onChange={(e) => setExpenseForm({ ...expenseForm, description: e.target.value })}
+                className="bg-background border-border"
+              />
+            </div>
+            <div className="space-y-2">
+              <label className="text-sm text-muted-foreground font-medium">หมวดหมู่</label>
+              <Input
+                type="text"
+                required
+                value={expenseForm.category}
+                onChange={(e) => setExpenseForm({ ...expenseForm, category: e.target.value })}
+                className="bg-background border-border"
+              />
+            </div>
+            <div className="space-y-2">
+              <label className="text-sm text-muted-foreground font-medium">จำนวนเงิน</label>
+              <Input
+                type="number"
+                step="0.01"
+                required
+                value={expenseForm.amount}
+                onChange={(e) => setExpenseForm({ ...expenseForm, amount: e.target.value })}
+                className="bg-background border-border"
+              />
+            </div>
+            <div className="flex gap-3 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="flex-1"
+                onClick={() => setShowExpenseModal(false)}
+              >
+                ยกเลิก
+              </Button>
+              <Button type="submit" className="flex-1 bg-secondary hover:bg-secondary/90">
+                บันทึก
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
