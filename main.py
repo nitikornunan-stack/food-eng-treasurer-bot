@@ -167,11 +167,13 @@ def update_individual_income(tab_name: str, sender_name: str, month: str, amount
 
         print(f"🔍 Expected config for {tab_name}: {expected_config}")
 
-        # Find the student (with debug prints)
-        clean_target_name = re.sub(r'(นาย|นางสาว|\s+)', '', sender_name)
-        first_name_part = clean_target_name[:8] if len(clean_target_name) > 8 else clean_target_name
+        # Find the student (with improved name matching)
+        # 🌟 Improved: Remove prefixes but keep spaces between name parts
+        clean_target_name = re.sub(r'(นาย|นางสาว|น\.ส\.|ด\.ช\.|ด\.ญ\.)\s*', '', sender_name)
+        # Also remove extra spaces but keep single space between name parts
+        clean_target_name = re.sub(r'\s+', ' ', clean_target_name).strip()
 
-        print(f"🔍 Searching for: '{clean_target_name}' (original: {sender_name})")
+        print(f"🔍 Searching for: '{clean_target_name}' (original: '{sender_name}')")
 
         row_to_update = -1
         student_record = None
@@ -190,22 +192,47 @@ def update_individual_income(tab_name: str, sender_name: str, month: str, amount
                 print(f"  Skipping empty row {idx+1}")
                 continue
 
-            db_name = re.sub(r'(นาย|นางสาว|\s+)', '', row[1])
-            print(f"  Checking row {idx+1}: {row[1]} (clean: {db_name})")
+            # Clean database name similarly
+            db_name = re.sub(r'(นาย|นางสาว|น\.ส\.|ด\.ช\.|ด\.ญ\.)\s*', '', row[1])
+            db_name = re.sub(r'\s+', ' ', db_name).strip()
 
-            # Better matching logic
-            if len(clean_target_name) >= 6:
-                if clean_target_name[:6] in db_name[:len(clean_target_name)+5] or db_name[:6] in clean_target_name:
-                    print(f"✅ Found match at row {idx+1}!")
-                    row_to_update = idx + 1
-                    student_record = row
-                    break
+            print(f"  Checking row {idx+1}: '{row[1]}' (clean: '{db_name}')")
+
+            # 🌟 Enhanced matching logic with multiple strategies
+            match_found = False
+
+            # Strategy 1: Exact match
+            if clean_target_name == db_name:
+                print(f"  ✅ Exact match!")
+                match_found = True
+
+            # Strategy 2: Contains (target in db or db in target)
+            elif clean_target_name in db_name or db_name in clean_target_name:
+                print(f"  ✅ Contains match!")
+                match_found = True
+
+            # Strategy 3: First 6 characters match (for partial names)
+            elif len(clean_target_name) >= 6 and len(db_name) >= 6:
+                if clean_target_name[:6] == db_name[:6]:
+                    print(f"  ✅ First 6 chars match!")
+                    match_found = True
+
+            # Strategy 4: Split into parts and check if all parts exist
             else:
-                if clean_target_name in db_name or db_name in clean_target_name:
-                    print(f"✅ Found match at row {idx+1}!")
-                    row_to_update = idx + 1
-                    student_record = row
-                    break
+                target_parts = set(clean_target_name.split())
+                db_parts = set(db_name.split())
+                # Check if at least 2 parts match (for names with 2+ parts)
+                if len(target_parts) >= 2 and len(db_parts) >= 2:
+                    common_parts = target_parts.intersection(db_parts)
+                    if len(common_parts) >= 2:
+                        print(f"  ✅ Multiple parts match: {common_parts}")
+                        match_found = True
+
+            if match_found:
+                print(f"✅ Found match at row {idx+1}!")
+                row_to_update = idx + 1
+                student_record = row
+                break
 
         if row_to_update == -1:
             return f"❓ ไม่พบชื่อ {sender_name} ใน {tab_name}"
