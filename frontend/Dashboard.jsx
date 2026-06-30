@@ -16,7 +16,7 @@ const Dashboard = () => {
     expense_chart_data: [],
     expenses: []
   });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [studentTab, setStudentTab] = useState('all');
