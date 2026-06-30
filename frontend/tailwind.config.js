@@ -32,6 +32,10 @@ export default {
         },
         border: 'rgba(45,212,191,0.2)',
         ring: '#ff8c00',
+        input: 'rgba(45,212,191,0.2)',
+        accent: '#ff8c00',
+        'accent-foreground': '#000000',
+        'ring-offset-background': '#021510',
       },
       fontFamily: {
         sans: ['Kanit', 'Noto Sans Thai', 'Segoe UI', 'Roboto', 'sans-serif'],

@@ -2,23 +2,11 @@ import * as React from "react"
 import { cn } from "@/lib/utils"
 
 const Dialog = ({ open, onOpenChange, children }) => {
-  React.useEffect(() => {
-    if (open) {
-      onOpenChange?.(true)
-    }
-  }, [open])
-
   if (!open) return null
-
-  return React.Children.map(children, (child) => {
-    if (React.isValidElement(child)) {
-      return React.cloneElement(child, { onOpenChange })
-    }
-    return child
-  })
+  return children
 }
 
-const DialogContent = ({ className, children, onOpenChange, ...props }) => (
+const DialogContent = ({ className, children, ...props }) => (
   <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
     <div
       className={cn(
