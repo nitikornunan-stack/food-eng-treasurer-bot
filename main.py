@@ -52,37 +52,48 @@ line_config = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
 
 TAB_MAPPING = {
-    "year1": "ปี1",       
-    "year2": "ปี2",       
-    "year3": "ปี3",       
-    "year4": "ปี4",       
+    "year1": "ปี1",
+    "year2": "ปี2",
+    "year3": "ปี3",
+    "year4": "ปี4",
     "expenses": "รายจ่าย"
 }
 
-# ✅ FIX: Correct column mapping for Year3/4 based on actual sheet!
-# Columns: 1=รหัส, 2=ชื่อ, 3=สถานะ, 4=เทอม1, 5=กลางเทอม, 6=ปลายเทอม
-COLUMN_MAPPING_YEAR3_4 = {
-    "มิถุนายน": 4,
-    "กรกฎาคม": 4, 
-    "สิงหาคม": 4,
-    "กันยายน": 5, 
-    "ตุลาคม": 5, 
-    "พฤศจิกายน": 5,
-    "ธันวาคม": 6, 
-    "มกราคม": 6, 
-    "กุมภาพันธ์": 6, 
-    "มีนาคม": 6
+# 🌟 Smart FIFO Debt Clearance System - Expected Amounts Configuration
+# ระบุจำนวนเงินที่ต้องเก็บจริงในแต่ละคอลัมน์ของแต่ละชั้นปี
+EXPECTED_AMOUNTS = {
+    "ปี1": {
+        4: 100,  # สิงหาคม
+        5: 100,  # กันยายน
+        6: 100,  # ตุลาคม
+        7: 100,  # ธันวาคม
+        8: 100,  # มกราคม
+        9: 100,  # กุมภาพันธ์
+        10: 100  # มีนาคม
+    },
+    "ปี2": {
+        4: 50,   # มิถุนายน
+        5: 50,   # กรกฎาคม
+        6: 50,   # สิงหาคม
+        7: 50,   # กันยายน
+        8: 50,   # ตุลาคม
+        9: 50,   # พฤศจิกายน
+        10: 50,  # ธันวาคม
+        11: 100  # กุมภาพันธ์-มีนาคม (คอลัมน์ควบ)
+    },
+    "ปี3": {
+        # จะวิเคราะห์จากหัวตารางจริงใน Google Sheets
+        # Default: คอลัมน์ 4-6 = 100 ฿ (เทอม1), คอลัมน์ 7-9 = 100 ฿ (กลางเทอม), คอลัมน์ 10+ = 100 ฿ (ปลายเทอม)
+    },
+    "ปี4": {
+        # เหมือนปี3 - จะวิเคราะห์จากหัวตารางจริง
+    }
 }
 
-COLUMN_MAPPING_YEAR2 = {
-    "มิถุนายน": 4, "กรกฎาคม": 5, "สิงหาคม": 6, "กันยายน": 7,
-    "ตุลาคม": 8, "พฤศจิกายน": 9, "ธันวาคม": 10, "มกราคม": 11, 
-    "กุมภาพันธ์": 11, "มีนาคม": 11
-}
-
-COLUMN_MAPPING_YEAR1 = {
-    "สิงหาคม": 4, "กันยายน": 5, "ตุลาคม": 6, "ธันวาคม": 7, 
-    "มกราคม": 8, "กุมภาพันธ์": 9, "มีนาคม": 10
+# 🌟 Month name mapping for user-friendly messages
+MONTH_NAMES = {
+    4: "มิ.ย.", 5: "ก.ค.", 6: "ส.ค.", 7: "ก.ย.", 8: "ต.ค.",
+    9: "พ.ย.", 10: "ธ.ค.", 11: "ม.ค.-ก.พ.-มี.ค."
 }
 
 # Google Sheets Auth
@@ -144,39 +155,45 @@ def update_individual_income(tab_name: str, sender_name: str, month: str, amount
         if not records:
             return "❌ ไม่สามารถอ่านข้อมูลได้"
 
-        # We're using smart auto-fill now, so we don't need month-specific column mapping!
-        # Clean month just for logging (optional)
-        clean_month = month.replace("เดือน", "").strip()
+        # 🌟 Get expected amounts configuration for this tab
+        expected_config = EXPECTED_AMOUNTS.get(tab_name, {})
+
+        # For Year 3 and Year 4, analyze from actual sheet headers if config is empty
+        if not expected_config and tab_name in ["ปี3", "ปี4"]:
+            header_row = records[0] if records else []
+            for col_idx in range(3, len(header_row)):  # Start from column D (index 3)
+                # Default to 100 for all columns in Year 3/4
+                expected_config[col_idx + 1] = 100  # +1 because header_row is 0-indexed but we use 1-indexed columns
+
+        print(f"🔍 Expected config for {tab_name}: {expected_config}")
 
         # Find the student (with debug prints)
         clean_target_name = re.sub(r'(นาย|นางสาว|\s+)', '', sender_name)
-        # Also get just the first name part if Gemini only got part
         first_name_part = clean_target_name[:8] if len(clean_target_name) > 8 else clean_target_name
-        
+
         print(f"🔍 Searching for: '{clean_target_name}' (original: {sender_name})")
-        print(f"   First part for partial match: '{first_name_part}'")
-        
+
         row_to_update = -1
         student_record = None
-        
+
         for idx, row in enumerate(records):
             if idx < 1 or len(row) < 2:
                 continue
-            
+
             # Skip summary rows (ยอดรวม...)
             if "ยอดรวม" in row[1] or "รวม" in row[1]:
                 print(f"  Skipping summary row {idx+1}: {row[1]}")
                 continue
-            
+
             # Skip rows with empty name!
             if not row[1] or len(row[1].strip()) == 0:
                 print(f"  Skipping empty row {idx+1}")
                 continue
-            
+
             db_name = re.sub(r'(นาย|นางสาว|\s+)', '', row[1])
             print(f"  Checking row {idx+1}: {row[1]} (clean: {db_name})")
-            
-            # Better matching logic: check if first 6-8 characters match
+
+            # Better matching logic
             if len(clean_target_name) >= 6:
                 if clean_target_name[:6] in db_name[:len(clean_target_name)+5] or db_name[:6] in clean_target_name:
                     print(f"✅ Found match at row {idx+1}!")
@@ -189,46 +206,114 @@ def update_individual_income(tab_name: str, sender_name: str, month: str, amount
                     row_to_update = idx + 1
                     student_record = row
                     break
-                
+
         if row_to_update == -1:
             return f"❓ ไม่พบชื่อ {sender_name} ใน {tab_name}"
 
-        # Smart auto-fill logic (NEVER touch column 3!)
+        # 🌟 Smart FIFO Debt Clearance Logic
         remaining_money = amount
-        target_columns = [4,5,6] if tab_name in ["ปี3", "ปี4"] else list(range(4,12))
         filled_details = []
+        total_remaining_debt = 0
 
-        print(f"🔍 Target columns for {tab_name}: {target_columns}")
+        # Sort columns by index (left to right = oldest to newest)
+        sorted_columns = sorted(expected_config.keys())
 
-        for col_idx in target_columns:
+        print(f"🔍 Processing columns in FIFO order: {sorted_columns}")
+        print(f"🔍 Remaining money to distribute: {remaining_money} ฿")
+
+        for col_idx in sorted_columns:
             if remaining_money <= 0:
                 break
-            
-            # NEVER allow column 3!
+
+            # Skip column 3 (status column) - NEVER touch it!
             if col_idx == 3:
                 continue
-                
+
+            # Get expected amount for this column
+            max_expected = expected_config.get(col_idx, 100)
+
+            # 🛡️ Safe value parsing with error handling
             current_value_str = student_record[col_idx-1].strip() if col_idx <= len(student_record) else ""
             current_value = 0.0
-            if current_value_str.replace('.', '',1).isdigit():
-                current_value = float(current_value_str)
-            
-            if current_value < 100:
-                needed = 100 - current_value
+            try:
+                if current_value_str:
+                    # Remove commas, currency symbols, etc.
+                    cleaned_str = current_value_str.replace(',', '').replace('$', '').replace('฿', '').strip()
+                    if cleaned_str.replace('.', '', 1).isdigit():
+                        current_value = float(cleaned_str)
+            except (ValueError, AttributeError):
+                current_value = 0.0
+                print(f"  ⚠️ Non-numeric value in column {col_idx}: '{current_value_str}' - treating as 0")
+
+            # Calculate remaining debt for this column
+            if current_value < max_expected:
+                needed = max_expected - current_value
+                total_remaining_debt += needed
+
+                # Fill this column
                 pay = min(remaining_money, needed)
                 new_val = current_value + pay
+
+                # Update Google Sheets
                 worksheet.update_cell(row_to_update, col_idx, new_val)
                 remaining_money -= pay
-                filled_details.append(f"คอลัมน์ {col_idx} เพิ่ม {pay}฿")
-                print(f"💸 Updated cell (row {row_to_update}, col {col_idx}) with {new_val}")
 
+                # Get month name for user-friendly message
+                month_name = MONTH_NAMES.get(col_idx, f"คอลัมน์ {col_idx}")
+
+                # Format detail message
+                status = "ครบแล้ว" if new_val >= max_expected else f"คงเหลืออีก {max_expected - new_val:.0f}"
+                filled_details.append(f"• {month_name} (คอลัมน์ {col_idx}): เติม {pay:.0f}฿ ({new_val:.0f}/{max_expected}฿ - {status})")
+
+                print(f"💸 Updated column {col_idx}: {current_value:.0f} → {new_val:.0f} (paid {pay:.0f}฿)")
+            else:
+                # Column already full
+                print(f"  ✓ Column {col_idx} already full ({current_value:.0f}/{max_expected}฿)")
+
+        # Calculate total remaining debt after payment
+        remaining_debt_after = 0
+        for col_idx in sorted_columns:
+            if col_idx == 3:
+                continue
+            max_expected = expected_config.get(col_idx, 100)
+            current_value_str = student_record[col_idx-1].strip() if col_idx <= len(student_record) else ""
+            current_value = 0.0
+            try:
+                if current_value_str:
+                    cleaned_str = current_value_str.replace(',', '').replace('$', '').replace('฿', '').strip()
+                    if cleaned_str.replace('.', '', 1).isdigit():
+                        current_value = float(cleaned_str)
+            except (ValueError, AttributeError):
+                current_value = 0.0
+            if current_value < max_expected:
+                remaining_debt_after += (max_expected - current_value)
+
+        # 🎨 User-friendly response message
         if not filled_details:
-            return f"ℹ️ {sender_name} จ่ายครบทุกช่องแล้ว!"
+            return f"✅ {sender_name} จ่ายครบทุกช่องแล้ว! ยอดค้างทั้งหมด: 0 ฿ 🎉"
 
-        return f"✅ บันทึกสำเร็จ! {', '.join(filled_details)}"
-        
+        response_lines = [
+            f"✅ บันทึกยอดของ {sender_name} สำเร็จ!",
+            ""
+        ]
+        response_lines.extend(filled_details)
+        response_lines.append("")
+
+        if remaining_money > 0:
+            response_lines.append(f"💰 เงินเกิน: {remaining_money:.0f} ฿ (ถูกเก็บเป็นเงินทอน)")
+
+        if remaining_debt_after == 0:
+            response_lines.append("🎉 ยอดค้างทั้งหมดของปีนี้: เคลียร์ครบแล้ว!")
+        else:
+            response_lines.append(f"📊 ยอดค้างทั้งหมดของปีนี้: {remaining_debt_after:.0f} ฿")
+
+        return "\n".join(response_lines)
+
     except Exception as e:
-        return f"❌ {str(e)}"
+        print(f"❌ Error in update_individual_income: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return f"❌ เกิดข้อผิดพลาด: {str(e)}"
 
 # ==========================
 # 4. API Endpoints
