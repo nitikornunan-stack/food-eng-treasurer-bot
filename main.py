@@ -405,31 +405,31 @@ async def get_dashboard_summary():
         # 1. ดึงข้อมูลเงินต้นและรายจ่ายจากชีต "รายจ่าย"
         sheet = gc.open_by_key(SPREADSHEET_ID)
         expense_sheet = sheet.worksheet("รายจ่าย")
-        expense_rows = expense_sheet.get_all_values()
         
         total_starting_funds = 0
         total_expense = 0
         expenses_list = []
         category_map = {}
         
-        # Get starting cash from LAST ROW, COLUMN D (index 3) - user said row 62 is last row
-        if len(expense_rows) >= 62:
-            last_row = expense_rows[61]  # 0-based index for row 62
-            if len(last_row) > 3:
-                total_starting_funds = parse_float(last_row[3])
-        elif len(expense_rows) > 0:
-            # If no row 62, just take last row column D
-            last_row = expense_rows[-1]
-            if len(last_row) > 3:
-                total_starting_funds = parse_float(last_row[3])
+        # --- อ่านค่าจาก Sheets ตามที่ผู้ใช้แจ้ง ---
+        # Column C (index 2) บรรทัดสุดท้าย: "เงินทั้งหมดในคลังสุทธิ"
+        col_c_values = expense_sheet.col_values(3)  # Column C is 3 (1-indexed)
+        clean_c = [v for v in col_c_values if v.strip()]
+        total_starting_funds = parse_float(clean_c[-1]) if clean_c else 0.0
         
-        # Process expense rows (skip header row 0)
+        # Column D (index 3) บรรทัดสุดท้าย: "ค่าใช้จ่ายทั้งหมด"
+        col_d_values = expense_sheet.col_values(4)  # Column D is 4 (1-indexed)
+        clean_d = [v for v in col_d_values if v.strip()]
+        total_expense = parse_float(clean_d[-1]) if clean_d else 0.0
+        
+        # Optional: Also get individual expense rows for expense list & chart data
+        expense_rows = expense_sheet.get_all_values()
         headers = expense_rows[0] if expense_rows else []
-        for i, row in enumerate(expense_rows[1:], start=2):
+        for i, row in enumerate(expense_rows[1:-1], start=2):  # Skip header & last summary row
             if len(row) < 4:
                 continue
                 
-            # Find expense columns: let's look for column with "ค่าใช้จ่าย" in header
+            # Find expense amount
             amount_val = 0
             for col_idx, h in enumerate(headers):
                 if "ค่าใช้จ่าย" in h and col_idx < len(row):
@@ -446,7 +446,6 @@ async def get_dashboard_summary():
                     if "หมวดหมู่" in h and col_idx < len(row):
                         cat = str(row[col_idx]).strip()
                         
-                total_expense += amount_val
                 category_map[cat] = category_map.get(cat, 0) + amount_val
                 expenses_list.append({
                     "description": desc,
@@ -579,8 +578,8 @@ async def get_dashboard_summary():
                 import traceback
                 traceback.print_exc()
                 
-        # คำนวณเงินในคลังสุทธิ
-        net_cash = total_starting_funds + total_collected - total_expense
+        # คำนวณเงินในคลังสุทธิ: เงินทั้งหมดในคลังสุทธิ (column C) - ค่าใช้จ่ายทั้งหมด (column D)
+        net_cash = total_starting_funds - total_expense
         
         return {
             "total_collected": total_collected,
