@@ -424,21 +424,33 @@ async def get_dashboard_summary():
         total_expense = clean_numeric(clean_d[-1]) if clean_d else 0.0
         
         # Optional: Also get individual expense rows for expense list & chart data
-        all_expenses = expense_sheet.get_all_records()
+        expense_rows = expense_sheet.get_all_values()
+        headers = expense_rows[0] if expense_rows else []
         category_map = {}
         expenses_list = []
         
-        for row in all_expenses:
-            amount = clean_numeric(row.get('ค่าใช้จ่าย (ทั้งหมด)', 0))
-            cat = row.get('หมวดหมู่', 'อื่นๆ').strip()
-            desc = row.get('TT รายละเอียดค่าใช้จ่าย', row.get('รายละเอียดค่าใช้จ่าย', '')).strip()
-            
-            if amount > 0:
-                category_map[cat] = category_map.get(cat, 0.0) + amount
+        for row in expense_rows[1:-1]:  # Skip header & last summary row
+            if len(row) < 4:
+                continue
+                
+            amount_val = 0
+            desc = ""
+            cat = "อื่นๆ"
+            for col_idx, h in enumerate(headers):
+                h_clean = str(h).strip()
+                if "ค่าใช้จ่าย" in h_clean and col_idx < len(row):
+                    amount_val = clean_numeric(row[col_idx])
+                if "รายละเอียด" in h_clean and col_idx < len(row):
+                    desc = str(row[col_idx]).strip()
+                if "หมวดหมู่" in h_clean and col_idx < len(row):
+                    cat = str(row[col_idx]).strip()
+                    
+            if amount_val > 0:
+                category_map[cat] = category_map.get(cat, 0.0) + amount_val
                 expenses_list.append({
                     "description": desc,
                     "category": cat,
-                    "amount": amount,
+                    "amount": amount_val,
                     "date": ""
                 })
 

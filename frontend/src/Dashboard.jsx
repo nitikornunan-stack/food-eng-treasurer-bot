@@ -43,7 +43,7 @@ const Dashboard = () => {
   const [vaultLoading, setVaultLoading] = useState(false)
 
   // Calculate total available in vault
-  const totalAvailable = (data.starting_cash || 0) + (data.total_collected || 0) - (data.total_expense_summary || 0)
+  const totalAvailable = (data.starting_cash || 0) - (data.total_expense_summary || 0)
 
   const fetchData = async () => {
     setRefreshing(true)
@@ -583,7 +583,7 @@ const Dashboard = () => {
                 <div className="p-4 rounded-lg bg-muted border border-border">
                   <p className="text-sm text-muted-foreground">เงินในคลังสาขา (ยอดรวมสุทธิ)</p>
                   <p className="text-2xl font-bold text-primary mt-1">
-                    {(data.net_cash_in_treasury || 0).toLocaleString()} ฿
+                    {(data.starting_cash || 0).toLocaleString()} ฿
                   </p>
                 </div>
                 <div className="p-4 rounded-lg bg-muted border border-border">
