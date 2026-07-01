@@ -109,13 +109,14 @@ sheet = gc.open_by_key(SPREADSHEET_ID)
 # Gemini Client
 ai_client = genai.Client(api_key=os.getenv('GEMINI_API_KEY'))
 
-def parse_float(val):
+def clean_numeric(value):
+    if not value: 
+        return 0.0
     try:
-        if not val: 
-            return 0.0
-        cleaned = re.sub(r'[^\d\.]', '', str(val))
+        # Remove everything except digits, decimal point, and negative sign
+        cleaned = re.sub(r'[^\d\.\-]', '', str(value))
         return float(cleaned) if cleaned else 0.0
-    except:
+    except ValueError:
         return 0.0
 
 # ==========================
@@ -415,42 +416,29 @@ async def get_dashboard_summary():
         # Column C (index 2) บรรทัดสุดท้าย: "เงินทั้งหมดในคลังสุทธิ"
         col_c_values = expense_sheet.col_values(3)  # Column C is 3 (1-indexed)
         clean_c = [v for v in col_c_values if v.strip()]
-        total_starting_funds = parse_float(clean_c[-1]) if clean_c else 0.0
+        total_starting_funds = clean_numeric(clean_c[-1]) if clean_c else 0.0
         
         # Column D (index 3) บรรทัดสุดท้าย: "ค่าใช้จ่ายทั้งหมด"
         col_d_values = expense_sheet.col_values(4)  # Column D is 4 (1-indexed)
         clean_d = [v for v in col_d_values if v.strip()]
-        total_expense = parse_float(clean_d[-1]) if clean_d else 0.0
+        total_expense = clean_numeric(clean_d[-1]) if clean_d else 0.0
         
         # Optional: Also get individual expense rows for expense list & chart data
-        expense_rows = expense_sheet.get_all_values()
-        headers = expense_rows[0] if expense_rows else []
-        for i, row in enumerate(expense_rows[1:-1], start=2):  # Skip header & last summary row
-            if len(row) < 4:
-                continue
-                
-            # Find expense amount
-            amount_val = 0
-            for col_idx, h in enumerate(headers):
-                if "ค่าใช้จ่าย" in h and col_idx < len(row):
-                    amount_val = parse_float(row[col_idx])
-                    break
-                    
-            if amount_val > 0:
-                # Find description and category
-                desc = ""
-                cat = "ทั่วไป"
-                for col_idx, h in enumerate(headers):
-                    if "รายละเอียด" in h and col_idx < len(row):
-                        desc = str(row[col_idx]).strip()
-                    if "หมวดหมู่" in h and col_idx < len(row):
-                        cat = str(row[col_idx]).strip()
-                        
-                category_map[cat] = category_map.get(cat, 0) + amount_val
+        all_expenses = expense_sheet.get_all_records()
+        category_map = {}
+        expenses_list = []
+        
+        for row in all_expenses:
+            amount = clean_numeric(row.get('ค่าใช้จ่าย (ทั้งหมด)', 0))
+            cat = row.get('หมวดหมู่', 'อื่นๆ').strip()
+            desc = row.get('TT รายละเอียดค่าใช้จ่าย', row.get('รายละเอียดค่าใช้จ่าย', '')).strip()
+            
+            if amount > 0:
+                category_map[cat] = category_map.get(cat, 0.0) + amount
                 expenses_list.append({
                     "description": desc,
                     "category": cat,
-                    "amount": amount_val,
+                    "amount": amount,
                     "date": ""
                 })
 
@@ -497,13 +485,13 @@ async def get_dashboard_summary():
                         month_name = headers[col_idx].strip()
                         val_str = summary_row[col_idx].strip()
                         if val_str:
-                            val = parse_float(val_str)
+                            val = clean_numeric(val_str)
                             per_year_data[year_sheet_name]["monthly_data"][month_name] = val
                 
                 # Add total year collected: ONLY FROM SUMMARY ROW'S LAST COLUMN!
                 year_total_collected = 0
                 if total_col_idx < len(summary_row):
-                    year_total_collected = parse_float(summary_row[total_col_idx])
+                    year_total_collected = clean_numeric(summary_row[total_col_idx])
                 per_year_data[year_sheet_name]["total_collected"] = year_total_collected
                 total_collected += year_total_collected
                 
@@ -535,7 +523,7 @@ async def get_dashboard_summary():
                     # Get actual paid from TOTAL column (last column)
                     actual_paid = 0
                     if total_col_idx < len(row):
-                        actual_paid = parse_float(row[total_col_idx])
+                        actual_paid = clean_numeric(row[total_col_idx])
                     
                     # Calculate required amount
                     required_amount = 0
@@ -710,63 +698,72 @@ async def ai_chat(request: AIChatRequest):
         total_expense = 0
         category_map = {}
         for item in all_expenses:
-            clean_item = {str(k).strip(): v for k, v in item.items()}
-            cost_str = "0"
-            for key in clean_item.keys():
-                if "ค่าใช้จ่าย" in key or "cost" in key.lower():
-                    cost_str = str(clean_item.get(key, "0"))
-                    break
-            cost_str = cost_str.replace('$', '').replace(',', '').strip()
-            category = "อื่นๆ"
-            for key in clean_item.keys():
-                if "หมวดหมู่" in key or "category" in key.lower():
-                    cat_val = str(clean_item.get(key, "")).strip()
-                    if cat_val:
-                        category = cat_val
-                    break
-            try:
-                cost = float(cost_str) if cost_str else 0.0
-                if cost > 0:
-                    total_expense += cost
-                    category_map[category] = category_map.get(category, 0.0) + cost
-            except:
-                continue
+            cost = clean_numeric(item.get('ค่าใช้จ่าย (ทั้งหมด)', 0))
+            category = str(item.get('หมวดหมู่', 'อื่นๆ')).strip()
+            if cost > 0:
+                total_expense += cost
+                category_map[category] = category_map.get(category, 0.0) + cost
         
-        # Get student data
-        year3_sheet = sheet.worksheet(TAB_MAPPING["year3"])
-        year3_data = year3_sheet.get_all_values()[1:]
+        # Get student data from all years to calculate total_collected
+        total_collected = 0
+        years = ["ปี1", "ปี2", "ปี3", "ปี4"]
         paid_count = 0
         pending_count = 0
-        pending_students = []
-        for row in year3_data:
-            if len(row) < 2:
-                continue
-            student_name = row[1].strip()
-            if not student_name or "ยอดรวม" in student_name:
-                continue
-            status_col = row[2].strip() if len(row) > 2 else ""
-            if "ลาออก" in status_col or "พ้นสภาพ" in status_col or status_col.startswith("50") or status_col.startswith("61"):
-                continue
-            # 🌟 FIX: Check ALL columns from index 3 onwards
-            total_paid = 0
-            for col_idx in range(3, len(row)):
-                val_str = row[col_idx].strip() if col_idx < len(row) else ""
-                if val_str.replace('.','',1).isdigit():
-                    total_paid += float(val_str)
-            if total_paid >= 300:
-                paid_count +=1
-            else:
-                pending_count +=1
-                pending_students.append(student_name)
         
+        for year_sheet_name in years:
+            try:
+                year_sheet = sheet.worksheet(year_sheet_name)
+                rows = year_sheet.get_all_values()
+                if not rows:
+                    continue
+                
+                headers = rows[0]
+                total_col_idx = len(headers) - 1
+                summary_row = rows[-1]
+                
+                if total_col_idx < len(summary_row):
+                    total_collected += clean_numeric(summary_row[total_col_idx])
+                
+                # Count paid/pending students
+                for row in rows[1:-1]:
+                    if len(row) < 3:
+                        continue
+                    student_name = row[1].strip()
+                    status_col = row[2].strip() if len(row) > 2 else ""
+                    
+                    if not student_name or "ยอดรวม" in student_name or "รวม" in student_name:
+                        continue
+                    if any(kw in status_col for kw in ["พ้นสภาพ", "ลาออก", "ถอนสภาพ"]):
+                        continue
+                        
+                    actual_paid = 0
+                    if total_col_idx < len(row):
+                        actual_paid = clean_numeric(row[total_col_idx])
+                        
+                    required_amount = 0
+                    if year_sheet_name == "ปี1":
+                        required_amount = 600
+                    elif year_sheet_name == "ปี2":
+                        required_amount = 550
+                    elif year_sheet_name == "ปี3":
+                        now = datetime.now(thailand_tz)
+                        required_amount = 100 if now.month >=7 else 50
+                        
+                    if actual_paid >= required_amount:
+                        paid_count += 1
+                    else:
+                        pending_count +=1
+                        
+            except:
+                continue
+                
         # Prepare context
         context = f"""
 Current financial data for Food Engineering department:
-- Total collected: To calculate (from student payments)
+- Total collected: {total_collected:.2f} THB
 - Total expenses: {total_expense:.2f} THB
 - Students who have paid: {paid_count}
 - Students who haven't paid yet: {pending_count}
-- Pending students: {', '.join(pending_students) if pending_students else 'None'}
 - Expense breakdown by category: {', '.join([f'{cat}: {val:.2f} THB' for cat, val in category_map.items()])}
         """
         
