@@ -544,7 +544,7 @@ const Dashboard = () => {
                           variant={student.status === 'paid' ? 'secondary' : 'destructive'}
                           className="text-xs"
                         >
-                          {student.status === 'paid' ? '✅ จ่ายแล้ว' : '⏳ ค้างจ่าย'}
+                          {student.status_text || (student.status === 'paid' ? '✅ จ่ายแล้ว' : '⏳ ค้างจ่าย')}
                         </Badge>
                         {student.status === 'pending' && (
                           <Button
