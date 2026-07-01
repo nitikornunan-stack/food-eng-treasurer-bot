@@ -20,12 +20,14 @@ const Dashboard = () => {
     students: [],
     expense_chart_data: [],
     expenses: [],
-    starting_cash: 0
+    starting_cash: 0,
+    per_year_data: {}
   })
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [studentTab, setStudentTab] = useState('all')
+  const [selectedYear, setSelectedYear] = useState('all') // For year filter
   const [showExpenseModal, setShowExpenseModal] = useState(false)
   const [expenseForm, setExpenseForm] = useState({ description: '', category: '', amount: '' })
   const [addExpenseError, setAddExpenseError] = useState(null)
@@ -58,7 +60,8 @@ const Dashboard = () => {
         students: resData.students || [],
         expense_chart_data: resData.expense_chart_data || [],
         expenses: resData.expenses || [],
-        starting_cash: resData.starting_cash || 0
+        starting_cash: resData.starting_cash || 0,
+        per_year_data: resData.per_year_data || {}
       })
       // Update vault input with current starting cash
       setVaultInput((resData.starting_cash || 0).toString())
@@ -164,8 +167,9 @@ const Dashboard = () => {
 
   const filteredStudents = data.students.filter(student => {
     const matchesSearch = student.name.toLowerCase().includes(searchTerm.toLowerCase())
-    if (studentTab === 'all') return matchesSearch
-    return matchesSearch && student.status === studentTab
+    const matchesYear = selectedYear === 'all' || student.year === selectedYear
+    const matchesStatus = studentTab === 'all' || student.status === studentTab
+    return matchesSearch && matchesYear && matchesStatus
   })
 
   useEffect(() => {
@@ -182,7 +186,7 @@ const Dashboard = () => {
   }
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen bg-background touch-manipulation">
       <div className="max-w-md mx-auto px-4 pb-32">
         {/* Top Tab Navigation */}
         <div className="sticky top-0 bg-background pt-4 pb-2 z-40">
@@ -428,7 +432,64 @@ const Dashboard = () => {
                     className="bg-background border-border"
                   />
                 </div>
-                <div className="flex gap-2 mt-1">
+                <div className="flex gap-2 mt-2 flex-wrap">
+                  <button
+                    onClick={() => setSelectedYear('all')}
+                    className={cn(
+                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
+                      selectedYear === 'all'
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    ทุกชั้นปี
+                  </button>
+                  <button
+                    onClick={() => setSelectedYear('ปี1')}
+                    className={cn(
+                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
+                      selectedYear === 'ปี1'
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    ปี 1
+                  </button>
+                  <button
+                    onClick={() => setSelectedYear('ปี2')}
+                    className={cn(
+                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
+                      selectedYear === 'ปี2'
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    ปี 2
+                  </button>
+                  <button
+                    onClick={() => setSelectedYear('ปี3')}
+                    className={cn(
+                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
+                      selectedYear === 'ปี3'
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    ปี 3
+                  </button>
+                  <button
+                    onClick={() => setSelectedYear('ปี4')}
+                    className={cn(
+                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
+                      selectedYear === 'ปี4'
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    ปี 4
+                  </button>
+                </div>
+                <div className="flex gap-2 mt-2">
                   <button
                     onClick={() => setStudentTab('all')}
                     className={cn(

@@ -396,6 +396,7 @@ async def get_dashboard_summary():
         paid_count = 0
         pending_count = 0
         students = []
+        per_year_data = {}
         
         # วนลูปสแกนข้อมูลจากครบทุกชั้นปี ไม่เจาะจงแท็บเดียวอีกต่อไป!
         year_tabs = ["ปี1", "ปี2", "ปี3", "ปี4"]
@@ -404,6 +405,14 @@ async def get_dashboard_summary():
                 worksheet = sheet.worksheet(tab_name)
                 records = worksheet.get_all_values()  # Use get_all_values for more control
                 headers = records[0] if records else []
+                
+                per_year_data[tab_name] = {
+                    "total_collected": 0,
+                    "students_count": 0,
+                    "paid_count": 0,
+                    "pending_count": 0,
+                    "monthly_data": {}
+                }
                 
                 for row_idx, row in enumerate(records[1:], 2):  # Skip header, start from row 2
                     if len(row) < 2:
@@ -426,18 +435,30 @@ async def get_dashboard_summary():
                             if val_str:
                                 val = float(val_str.replace(",", "").replace("฿", "").strip())
                                 total_paid += val
+                                
+                                # Add to monthly data (if header exists)
+                                if col_idx < len(headers):
+                                    month_name = headers[col_idx].strip()
+                                    if month_name:
+                                        if month_name not in per_year_data[tab_name]["monthly_data"]:
+                                            per_year_data[tab_name]["monthly_data"][month_name] = 0
+                                        per_year_data[tab_name]["monthly_data"][month_name] += val
                         except:
                             continue
                     
                     # Add to total collected
                     total_collected += total_paid
+                    per_year_data[tab_name]["total_collected"] += total_paid
+                    per_year_data[tab_name]["students_count"] += 1
                     
-                    # Determine status
+                    # Determine status (check if student has paid at least one month)
                     is_paid = total_paid > 0
                     if is_paid:
                         paid_count += 1
+                        per_year_data[tab_name]["paid_count"] +=1
                     else:
-                        pending_count += 1
+                        pending_count +=1
+                        per_year_data[tab_name]["pending_count"] +=1
                     
                     # Add to students list
                     students.append({
@@ -513,7 +534,8 @@ async def get_dashboard_summary():
             "expenses": expenses_list,
             "expense_chart_data": chart_data,
             "students": students,
-            "starting_cash": starting_cash
+            "starting_cash": starting_cash,
+            "per_year_data": per_year_data
         }
         
     except Exception as e:
