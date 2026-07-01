@@ -583,23 +583,60 @@ const Dashboard = () => {
                 <div className="p-4 rounded-lg bg-muted border border-border">
                   <p className="text-sm text-muted-foreground">เงินในคลังสาขา (ยอดรวมสุทธิ)</p>
                   <p className="text-2xl font-bold text-primary mt-1">
-                    {data.total_collected.toLocaleString()} ฿
+                    {(data.net_cash_in_treasury || 0).toLocaleString()} ฿
                   </p>
                 </div>
                 <div className="p-4 rounded-lg bg-muted border border-border">
                   <p className="text-sm text-muted-foreground">รายจ่ายทั้งหมด</p>
                   <p className="text-2xl font-bold text-secondary mt-1">
-                    {data.total_expense_summary.toLocaleString()} ฿
+                    {(data.total_expense_summary || 0).toLocaleString()} ฿
                   </p>
                 </div>
                 <div className="p-4 rounded-lg bg-muted border border-border">
                   <p className="text-sm text-muted-foreground">เงินคงเหลือ (หลังหักค่าใช้จ่าย)</p>
-                  <p className="text-2xl font-bold mt-1" style={{ color: (data.total_collected - data.total_expense_summary) >= 0 ? '#2dd4bf' : '#ff6b6b' }}>
-                    {(data.total_collected - data.total_expense_summary).toLocaleString()} ฿
+                  <p className="text-2xl font-bold mt-1" style={{ color: (data.net_cash_in_treasury || 0) >= 0 ? '#2dd4bf' : '#ff6b6b' }}>
+                    {(data.net_cash_in_treasury || 0).toLocaleString()} ฿
                   </p>
                 </div>
               </CardContent>
             </Card>
+            
+            {/* Per Year Data */}
+            {data.per_year_data && Object.keys(data.per_year_data).map(year => (
+              <Card key={year}>
+                <CardHeader>
+                  <CardTitle className="text-lg">📊 {year}</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="p-3 rounded-lg bg-green-500/10 border border-green-500/30">
+                      <p className="text-xs text-muted-foreground">จ่ายแล้ว</p>
+                      <p className="text-xl font-bold text-green-400">{data.per_year_data[year].paid_count} คน</p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30">
+                      <p className="text-xs text-muted-foreground">ค้างจ่าย</p>
+                      <p className="text-xl font-bold text-destructive">{data.per_year_data[year].pending_count} คน</p>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-primary/10 border border-primary/30">
+                    <p className="text-xs text-muted-foreground">เงินเก็บได้</p>
+                    <p className="text-xl font-bold text-primary">{data.per_year_data[year].total_collected.toLocaleString()} ฿</p>
+                  </div>
+                  {/* Monthly Data */}
+                  {data.per_year_data[year].monthly_data && Object.keys(data.per_year_data[year].monthly_data).length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-sm font-semibold text-muted-foreground">รายเดือน</p>
+                      {Object.entries(data.per_year_data[year].monthly_data).map(([month, amount]) => (
+                        <div key={month} className="flex items-center justify-between p-2 rounded-lg bg-secondary/5 border border-border">
+                          <span className="text-sm">{month}</span>
+                          <span className="text-sm font-bold text-secondary">{amount.toLocaleString()} ฿</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            ))}
 
             <Card>
               <CardHeader>
