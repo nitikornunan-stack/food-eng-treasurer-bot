@@ -2,6 +2,7 @@ import os
 import re
 import json
 from datetime import datetime
+import pytz
 from typing import Optional
 from fastapi import FastAPI, Request, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,6 +12,9 @@ from google.oauth2.service_account import Credentials
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
+
+# Set Thailand timezone
+thailand_tz = pytz.timezone('Asia/Bangkok')
 
 # LINE Bot SDK v3
 from linebot.v3 import WebhookHandler
@@ -393,19 +397,19 @@ async def get_dashboard_summary():
         sheet = gc.open_by_key(SPREADSHEET_ID)
         
         total_collected = 0
-        paid_count = 0
-        pending_count = 0
         students = []
         per_year_data = {}
         
-        # วนลูปสแกนข้อมูลจากครบทุกชั้นปี ไม่เจาะจงแท็บเดียวอีกต่อไป!
+        # วนลูปสแกนข้อมูลจากครบทุกชั้นปี
         year_tabs = ["ปี1", "ปี2", "ปี3", "ปี4"]
         for tab_name in year_tabs:
             try:
                 worksheet = sheet.worksheet(tab_name)
-                records = worksheet.get_all_values()  # Use get_all_values for more control
-                headers = records[0] if records else []
+                records = worksheet.get_all_values()  # Get all values from sheet
+                if not records:
+                    continue
                 
+                headers = records[0]
                 per_year_data[tab_name] = {
                     "total_collected": 0,
                     "students_count": 0,
@@ -414,7 +418,50 @@ async def get_dashboard_summary():
                     "monthly_data": {}
                 }
                 
-                for row_idx, row in enumerate(records[1:], 2):  # Skip header, start from row 2
+                # Find summary row (last row or row with "ยอดรวม")
+                summary_row = None
+                for row in reversed(records):
+                    if len(row) > 1 and ("ยอดรวม" in row[1] or "รวม" in row[1]):
+                        summary_row = row
+                        break
+                if not summary_row and len(records) > 1:
+                    summary_row = records[-1]
+                
+                # Process monthly data from summary row
+                if summary_row:
+                    for col_idx in range(3, len(headers)):
+                        if col_idx >= len(summary_row):
+                            continue
+                        month_name = headers[col_idx].strip()
+                        val_str = summary_row[col_idx].strip()
+                        try:
+                            if val_str:
+                                val = float(val_str.replace(",", "").replace("฿", "").strip())
+                                per_year_data[tab_name]["monthly_data"][month_name] = val
+                        except:
+                            continue
+                
+                # Find total paid for this year (last column of summary row)
+                total_year_collected = 0
+                if summary_row and len(summary_row) > 0:
+                    # Try last column
+                    for col_idx in reversed(range(len(summary_row))):
+                        val_str = summary_row[col_idx].strip()
+                        try:
+                            if val_str:
+                                total_year_collected = float(val_str.replace(",", "").replace("฿", "").strip())
+                                break
+                        except:
+                            continue
+                per_year_data[tab_name]["total_collected"] = total_year_collected
+                total_collected += total_year_collected
+                
+                # Now process each student
+                active_students = 0
+                paid_students = 0
+                pending_students = 0
+                
+                for row_idx, row in enumerate(records[1:], 2):  # Skip header, start at row 2
                     if len(row) < 2:
                         continue
                     
@@ -422,45 +469,30 @@ async def get_dashboard_summary():
                     if not student_name or "ยอดรวม" in student_name or "รวม" in student_name:
                         continue
                     
-                    # Skip status column
+                    # Skip if student is dropout
                     status = row[2].strip() if len(row) > 2 else ""
                     if "ลาออก" in status or "พ้นสภาพ" in status:
                         continue
                     
-                    # Calculate total paid by this student
+                    active_students += 1
+                    
+                    # Calculate total paid for this student
                     total_paid = 0
                     for col_idx in range(3, len(row)):
                         val_str = row[col_idx].strip()
                         try:
                             if val_str:
-                                val = float(val_str.replace(",", "").replace("฿", "").strip())
-                                total_paid += val
-                                
-                                # Add to monthly data (if header exists)
-                                if col_idx < len(headers):
-                                    month_name = headers[col_idx].strip()
-                                    if month_name:
-                                        if month_name not in per_year_data[tab_name]["monthly_data"]:
-                                            per_year_data[tab_name]["monthly_data"][month_name] = 0
-                                        per_year_data[tab_name]["monthly_data"][month_name] += val
+                                total_paid += float(val_str.replace(",", "").replace("฿", "").strip())
                         except:
                             continue
                     
-                    # Add to total collected
-                    total_collected += total_paid
-                    per_year_data[tab_name]["total_collected"] += total_paid
-                    per_year_data[tab_name]["students_count"] += 1
-                    
-                    # Determine status (check if student has paid at least one month)
+                    # Check if student has paid (any amount)
                     is_paid = total_paid > 0
                     if is_paid:
-                        paid_count += 1
-                        per_year_data[tab_name]["paid_count"] +=1
+                        paid_students += 1
                     else:
-                        pending_count +=1
-                        per_year_data[tab_name]["pending_count"] +=1
+                        pending_students += 1
                     
-                    # Add to students list
                     students.append({
                         "id": f"{tab_name}-{row_idx}",
                         "name": student_name,
@@ -468,7 +500,11 @@ async def get_dashboard_summary():
                         "amount_paid": total_paid,
                         "status": "paid" if is_paid else "pending"
                     })
-                    
+                
+                per_year_data[tab_name]["students_count"] = active_students
+                per_year_data[tab_name]["paid_count"] = paid_students
+                per_year_data[tab_name]["pending_count"] = pending_students
+                
             except Exception as tab_err:
                 print(f"⚠️ ไม่พบหรือข้ามแท็บ {tab_name}: {str(tab_err)}")
                 continue
@@ -509,22 +545,26 @@ async def get_dashboard_summary():
         except Exception as expense_err:
             print(f"⚠️ ไม่พบหรือข้ามแท็บ รายจ่าย: {str(expense_err)}")
         
-        # Get starting cash (try to find from "รายจ่าย" sheet or use default)
+        # Get starting cash from "รายจ่าย" sheet - look for column C = "ยอดรวมสุทธิ", then get column D (index 3) last row
         starting_cash = 0
         try:
             expense_sheet = sheet.worksheet("รายจ่าย")
-            expense_records = expense_sheet.get_all_records()
-            for r in expense_records:
-                desc = str(r.get("TT รายละเอียดค่าใช้จ่าย", "") or r.get("รายละเอียดค่าใช้จ่าย", "")).strip()
-                if "เงินเริ่มต้น" in desc or "เริ่มต้น" in desc:
-                    amt = r.get("ค่าใช้จ่าย (ทั้งหมด)") or r.get("ค่าใช้จ่าย") or 0
+            all_values = expense_sheet.get_all_values()
+            if all_values:
+                # Find last row
+                last_row = all_values[-1]
+                if len(last_row) > 3:
+                    val_str = last_row[3].strip()  # Column D (index 3)
                     try:
-                        starting_cash = float(str(amt).replace("$", "").replace(",", "").strip())
+                        starting_cash = float(val_str.replace(",", "").replace("฿", "").strip())
                     except:
                         pass
-                    break
         except Exception as cash_err:
             print(f"⚠️ ไม่พบเงินเริ่มต้น: {str(cash_err)}")
+        
+        # Calculate total paid and pending counts
+        paid_count = sum(per_year_data[year]["paid_count"] for year in per_year_data)
+        pending_count = sum(per_year_data[year]["pending_count"] for year in per_year_data)
 
         return {
             "total_collected": total_collected,
