@@ -405,36 +405,60 @@ async def get_dashboard_summary():
         # 1. ดึงข้อมูลเงินต้นและรายจ่ายจากชีต "รายจ่าย"
         sheet = gc.open_by_key(SPREADSHEET_ID)
         expense_sheet = sheet.worksheet("รายจ่าย")
-        expense_records = expense_sheet.get_all_records()
+        expense_rows = expense_sheet.get_all_values()
         
         total_starting_funds = 0
         total_expense = 0
         expenses_list = []
         category_map = {}
         
-        for row in expense_records:
-            detail = str(row.get("TT รายละเอียดค่าใช้จ่าย", "")).strip()
-            budget_val = parse_float(row.get("งบประมาณ", 0))
-            actual_expense = parse_float(row.get("ค่าใช้จ่าย (ทั้งหมด)\n\nวันที่ทำธุรกรรม", row.get("ค่าใช้จ่าย", 0)))
-            category = str(row.get(" หมวดหมู่", "ทั่วไป")).strip()
-            
-            if "เบิกงบจากแต่ละสาขา" in detail or "ยอดรวมสุทธิ" in detail:
-                total_starting_funds = budget_val
+        # Get starting cash from LAST ROW, COLUMN D (index 3) - user said row 62 is last row
+        if len(expense_rows) >= 62:
+            last_row = expense_rows[61]  # 0-based index for row 62
+            if len(last_row) > 3:
+                total_starting_funds = parse_float(last_row[3])
+        elif len(expense_rows) > 0:
+            # If no row 62, just take last row column D
+            last_row = expense_rows[-1]
+            if len(last_row) > 3:
+                total_starting_funds = parse_float(last_row[3])
+        
+        # Process expense rows (skip header row 0)
+        headers = expense_rows[0] if expense_rows else []
+        for i, row in enumerate(expense_rows[1:], start=2):
+            if len(row) < 4:
+                continue
                 
-            if actual_expense > 0:
-                total_expense += actual_expense
-                category_map[category] = category_map.get(category, 0) + actual_expense
+            # Find expense columns: let's look for column with "ค่าใช้จ่าย" in header
+            amount_val = 0
+            for col_idx, h in enumerate(headers):
+                if "ค่าใช้จ่าย" in h and col_idx < len(row):
+                    amount_val = parse_float(row[col_idx])
+                    break
+                    
+            if amount_val > 0:
+                # Find description and category
+                desc = ""
+                cat = "ทั่วไป"
+                for col_idx, h in enumerate(headers):
+                    if "รายละเอียด" in h and col_idx < len(row):
+                        desc = str(row[col_idx]).strip()
+                    if "หมวดหมู่" in h and col_idx < len(row):
+                        cat = str(row[col_idx]).strip()
+                        
+                total_expense += amount_val
+                category_map[cat] = category_map.get(cat, 0) + amount_val
                 expenses_list.append({
-                    "description": detail,
-                    "category": category,
-                    "amount": actual_expense,
-                    "date": str(row.get("วันที่ทำธุรกรรม", "-"))
+                    "description": desc,
+                    "category": cat,
+                    "amount": amount_val,
+                    "date": ""
                 })
 
         # 2. คำนวณข้อมูลนักศึกษาแต่ละชั้นปี
         years = ["ปี1", "ปี2", "ปี3", "ปี4"]
         all_students = []
-        total_collected = 0
+        total_collected = 0  # This will be sum of year totals from LAST row
         paid_count = 0
         pending_count = 0
         
@@ -442,7 +466,6 @@ async def get_dashboard_summary():
         
         now = datetime.now(thailand_tz)
         current_month = now.month
-        current_year = now.year
         
         for year_sheet_name in years:
             try:
@@ -461,26 +484,16 @@ async def get_dashboard_summary():
                     "monthly_data": {}
                 }
                 
-                # ค้นหาดัชนีคอลัมน์ยอดรวมรายบุคคล
-                total_col_idx = -1
-                for idx, h_name in enumerate(headers):
-                    if "รวมยอด" in h_name or "ยอดรวม" in h_name:
-                        total_col_idx = idx
-                        break
+                # ค้นหาดัชนีคอลัมน์ยอดรวมรายบุคคล (LAST column of header)
+                total_col_idx = len(headers) - 1
                 
-                # ค้นหา summary row
-                summary_row = None
-                for row in reversed(rows):
-                    if len(row) > 1 and ("ยอดรวม" in row[1] or "รวม" in row[1]):
-                        summary_row = row
-                        break
-                if not summary_row and len(rows) > 1:
-                    summary_row = rows[-1]
+                # ค้นหา summary row (LAST row of sheet)
+                summary_row = rows[-1]
                 
-                # Add monthly data to per_year_data
+                # Add monthly data to per_year_data - read from summary row
                 if summary_row:
-                    for col_idx in range(3, len(headers)):
-                        if col_idx >= len(summary_row):
+                    for col_idx in range(3, total_col_idx):  # Skip first 3 cols, up to total col
+                        if col_idx >= len(headers) or col_idx >= len(summary_row):
                             continue
                         month_name = headers[col_idx].strip()
                         val_str = summary_row[col_idx].strip()
@@ -488,39 +501,44 @@ async def get_dashboard_summary():
                             val = parse_float(val_str)
                             per_year_data[year_sheet_name]["monthly_data"][month_name] = val
                 
-                # Add total year collected
+                # Add total year collected: ONLY FROM SUMMARY ROW'S LAST COLUMN!
                 year_total_collected = 0
-                if summary_row and total_col_idx != -1 and total_col_idx < len(summary_row):
+                if total_col_idx < len(summary_row):
                     year_total_collected = parse_float(summary_row[total_col_idx])
                 per_year_data[year_sheet_name]["total_collected"] = year_total_collected
+                total_collected += year_total_collected
                 
-                # วนลูปอ่านรายชื่อนักศึกษา
+                # วนลูปอ่านรายชื่อนักศึกษา (skip summary row at end!)
                 year_paid = 0
                 year_pending = 0
                 active = 0
                 
-                for row in rows[1:]:
+                for row_idx, row in enumerate(rows[1:-1], 2):  # Skip header (0), skip summary (last)
                     if len(row) < 3:
                         continue
                         
-                    student_id = str(row[0]).strip()
                     student_name = str(row[1]).strip()
                     status = str(row[2]).strip()
                     
                     if not student_name or "ยอดรวม" in student_name or "รวม" in student_name:
                         continue
                         
+                    # Skip students who left
                     if any(kw in status for kw in ["พ้นสภาพ", "ลาออก", "ถอนสภาพ"]):
                         continue
                         
+                    # Clean up name if it has newline
                     if "\n" in student_name:
                         student_name = student_name.split("\n")[0]
                         
                     active += 1
                         
-                    actual_paid = parse_float(row[total_col_idx]) if total_col_idx != -1 else 0
-                    total_collected += actual_paid
+                    # Get actual paid from TOTAL column (last column)
+                    actual_paid = 0
+                    if total_col_idx < len(row):
+                        actual_paid = parse_float(row[total_col_idx])
                     
+                    # Calculate required amount
                     required_amount = 0
                     if year_sheet_name == "ปี1":
                         required_amount = 600
@@ -528,7 +546,10 @@ async def get_dashboard_summary():
                         required_amount = 550
                     elif year_sheet_name == "ปี3":
                         required_amount = 100 if current_month >= 7 else 50
+                    elif year_sheet_name == "ปี4":
+                        required_amount = 0  # Adjust as needed
                         
+                    # Determine status
                     if actual_paid >= required_amount:
                         student_status = "จ่ายครบแล้ว"
                         year_paid += 1
@@ -540,7 +561,7 @@ async def get_dashboard_summary():
                         pending_count +=1
                         
                     all_students.append({
-                        "id": student_id if student_id else f"{year_sheet_name}-{rows.index(row)+1}",
+                        "id": f"{year_sheet_name}-{row_idx}",
                         "name": student_name,
                         "year": year_sheet_name,
                         "amount_paid": actual_paid,
@@ -555,6 +576,8 @@ async def get_dashboard_summary():
                 
             except Exception as sheet_err:
                 print(f"ข้ามชีต {year_sheet_name} เนื่องจาก: {sheet_err}")
+                import traceback
+                traceback.print_exc()
                 
         # คำนวณเงินในคลังสุทธิ
         net_cash = total_starting_funds + total_collected - total_expense
