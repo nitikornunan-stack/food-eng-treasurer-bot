@@ -109,6 +109,15 @@ sheet = gc.open_by_key(SPREADSHEET_ID)
 # Gemini Client
 ai_client = genai.Client(api_key=os.getenv('GEMINI_API_KEY'))
 
+def parse_float(val):
+    try:
+        if not val: 
+            return 0.0
+        cleaned = re.sub(r'[^\d\.]', '', str(val))
+        return float(cleaned) if cleaned else 0.0
+    except:
+        return 0.0
+
 # ==========================
 # 2. Pydantic Models
 # ==========================
@@ -393,24 +402,58 @@ def handle_image(event):
 @app.get("/api/dashboard/summary")
 async def get_dashboard_summary():
     try:
-        # เปิด Spreadsheet หลัก
+        # 1. ดึงข้อมูลเงินต้นและรายจ่ายจากชีต "รายจ่าย"
         sheet = gc.open_by_key(SPREADSHEET_ID)
+        expense_sheet = sheet.worksheet("รายจ่าย")
+        expense_records = expense_sheet.get_all_records()
         
+        total_starting_funds = 0
+        total_expense = 0
+        expenses_list = []
+        category_map = {}
+        
+        for row in expense_records:
+            detail = str(row.get("TT รายละเอียดค่าใช้จ่าย", "")).strip()
+            budget_val = parse_float(row.get("งบประมาณ", 0))
+            actual_expense = parse_float(row.get("ค่าใช้จ่าย (ทั้งหมด)\n\nวันที่ทำธุรกรรม", row.get("ค่าใช้จ่าย", 0)))
+            category = str(row.get(" หมวดหมู่", "ทั่วไป")).strip()
+            
+            if "เบิกงบจากแต่ละสาขา" in detail or "ยอดรวมสุทธิ" in detail:
+                total_starting_funds = budget_val
+                
+            if actual_expense > 0:
+                total_expense += actual_expense
+                category_map[category] = category_map.get(category, 0) + actual_expense
+                expenses_list.append({
+                    "description": detail,
+                    "category": category,
+                    "amount": actual_expense,
+                    "date": str(row.get("วันที่ทำธุรกรรม", "-"))
+                })
+
+        # 2. คำนวณข้อมูลนักศึกษาแต่ละชั้นปี
+        years = ["ปี1", "ปี2", "ปี3", "ปี4"]
+        all_students = []
         total_collected = 0
-        students = []
+        paid_count = 0
+        pending_count = 0
+        
         per_year_data = {}
         
-        # วนลูปสแกนข้อมูลจากครบทุกชั้นปี
-        year_tabs = ["ปี1", "ปี2", "ปี3", "ปี4"]
-        for tab_name in year_tabs:
+        now = datetime.now(thailand_tz)
+        current_month = now.month
+        current_year = now.year
+        
+        for year_sheet_name in years:
             try:
-                worksheet = sheet.worksheet(tab_name)
-                records = worksheet.get_all_values()  # Get all values from sheet
-                if not records:
+                year_sheet = sheet.worksheet(year_sheet_name)
+                rows = year_sheet.get_all_values()
+                if not rows:
                     continue
                 
-                headers = records[0]
-                per_year_data[tab_name] = {
+                headers = rows[0]
+                
+                per_year_data[year_sheet_name] = {
                     "total_collected": 0,
                     "students_count": 0,
                     "paid_count": 0,
@@ -418,163 +461,114 @@ async def get_dashboard_summary():
                     "monthly_data": {}
                 }
                 
-                # Find summary row (last row or row with "ยอดรวม")
+                # ค้นหาดัชนีคอลัมน์ยอดรวมรายบุคคล
+                total_col_idx = -1
+                for idx, h_name in enumerate(headers):
+                    if "รวมยอด" in h_name or "ยอดรวม" in h_name:
+                        total_col_idx = idx
+                        break
+                
+                # ค้นหา summary row
                 summary_row = None
-                for row in reversed(records):
+                for row in reversed(rows):
                     if len(row) > 1 and ("ยอดรวม" in row[1] or "รวม" in row[1]):
                         summary_row = row
                         break
-                if not summary_row and len(records) > 1:
-                    summary_row = records[-1]
+                if not summary_row and len(rows) > 1:
+                    summary_row = rows[-1]
                 
-                # Process monthly data from summary row
+                # Add monthly data to per_year_data
                 if summary_row:
                     for col_idx in range(3, len(headers)):
                         if col_idx >= len(summary_row):
                             continue
                         month_name = headers[col_idx].strip()
                         val_str = summary_row[col_idx].strip()
-                        try:
-                            if val_str:
-                                val = float(val_str.replace(",", "").replace("฿", "").strip())
-                                per_year_data[tab_name]["monthly_data"][month_name] = val
-                        except:
-                            continue
+                        if val_str:
+                            val = parse_float(val_str)
+                            per_year_data[year_sheet_name]["monthly_data"][month_name] = val
                 
-                # Find total paid for this year (last column of summary row)
-                total_year_collected = 0
-                if summary_row and len(summary_row) > 0:
-                    # Try last column
-                    for col_idx in reversed(range(len(summary_row))):
-                        val_str = summary_row[col_idx].strip()
-                        try:
-                            if val_str:
-                                total_year_collected = float(val_str.replace(",", "").replace("฿", "").strip())
-                                break
-                        except:
-                            continue
-                per_year_data[tab_name]["total_collected"] = total_year_collected
-                total_collected += total_year_collected
+                # Add total year collected
+                year_total_collected = 0
+                if summary_row and total_col_idx != -1 and total_col_idx < len(summary_row):
+                    year_total_collected = parse_float(summary_row[total_col_idx])
+                per_year_data[year_sheet_name]["total_collected"] = year_total_collected
                 
-                # Now process each student
-                active_students = 0
-                paid_students = 0
-                pending_students = 0
+                # วนลูปอ่านรายชื่อนักศึกษา
+                year_paid = 0
+                year_pending = 0
+                active = 0
                 
-                for row_idx, row in enumerate(records[1:], 2):  # Skip header, start at row 2
-                    if len(row) < 2:
+                for row in rows[1:]:
+                    if len(row) < 3:
                         continue
+                        
+                    student_id = str(row[0]).strip()
+                    student_name = str(row[1]).strip()
+                    status = str(row[2]).strip()
                     
-                    student_name = row[1].strip()
                     if not student_name or "ยอดรวม" in student_name or "รวม" in student_name:
                         continue
-                    
-                    # Skip if student is dropout
-                    status = row[2].strip() if len(row) > 2 else ""
-                    if "ลาออก" in status or "พ้นสภาพ" in status:
+                        
+                    if any(kw in status for kw in ["พ้นสภาพ", "ลาออก", "ถอนสภาพ"]):
                         continue
+                        
+                    if "\n" in student_name:
+                        student_name = student_name.split("\n")[0]
+                        
+                    active += 1
+                        
+                    actual_paid = parse_float(row[total_col_idx]) if total_col_idx != -1 else 0
+                    total_collected += actual_paid
                     
-                    active_students += 1
-                    
-                    # Calculate total paid for this student
-                    total_paid = 0
-                    for col_idx in range(3, len(row)):
-                        val_str = row[col_idx].strip()
-                        try:
-                            if val_str:
-                                total_paid += float(val_str.replace(",", "").replace("฿", "").strip())
-                        except:
-                            continue
-                    
-                    # Check if student has paid (any amount)
-                    is_paid = total_paid > 0
-                    if is_paid:
-                        paid_students += 1
+                    required_amount = 0
+                    if year_sheet_name == "ปี1":
+                        required_amount = 600
+                    elif year_sheet_name == "ปี2":
+                        required_amount = 550
+                    elif year_sheet_name == "ปี3":
+                        required_amount = 100 if current_month >= 7 else 50
+                        
+                    if actual_paid >= required_amount:
+                        student_status = "จ่ายครบแล้ว"
+                        year_paid += 1
+                        paid_count += 1
                     else:
-                        pending_students += 1
-                    
-                    students.append({
-                        "id": f"{tab_name}-{row_idx}",
+                        shortage = required_amount - actual_paid
+                        student_status = f"ค้างจ่าย (ขาดอีก {shortage:,.0f} ฿)"
+                        year_pending +=1
+                        pending_count +=1
+                        
+                    all_students.append({
+                        "id": student_id if student_id else f"{year_sheet_name}-{rows.index(row)+1}",
                         "name": student_name,
-                        "year": tab_name,
-                        "amount_paid": total_paid,
-                        "status": "paid" if is_paid else "pending"
+                        "year": year_sheet_name,
+                        "amount_paid": actual_paid,
+                        "required": required_amount,
+                        "status": "paid" if actual_paid >= required_amount else "pending",
+                        "status_text": student_status
                     })
                 
-                per_year_data[tab_name]["students_count"] = active_students
-                per_year_data[tab_name]["paid_count"] = paid_students
-                per_year_data[tab_name]["pending_count"] = pending_students
+                per_year_data[year_sheet_name]["students_count"] = active
+                per_year_data[year_sheet_name]["paid_count"] = year_paid
+                per_year_data[year_sheet_name]["pending_count"] = year_pending
                 
-            except Exception as tab_err:
-                print(f"⚠️ ไม่พบหรือข้ามแท็บ {tab_name}: {str(tab_err)}")
-                continue
-
-        # ดึงประวัติรายจ่ายจากแท็บ "รายจ่าย"
-        total_expense = 0
-        expenses_list = []
-        chart_data = []
-        try:
-            expense_sheet = sheet.worksheet("รายจ่าย")
-            expense_records = expense_sheet.get_all_records()
-            category_map = {}
-            
-            for r in expense_records:
-                amt = r.get("ค่าใช้จ่าย (ทั้งหมด)") or r.get("ค่าใช้จ่าย") or 0
-                try:
-                    amt_f = float(str(amt).replace("$", "").replace(",", "").strip())
-                    total_expense += amt_f
-                    
-                    desc = r.get("TT รายละเอียดค่าใช้จ่าย") or r.get("รายละเอียดค่าใช้จ่าย") or "ไม่ระบุรายละเอียด"
-                    cat = r.get(" หมวดหมู่") or r.get("หมวดหมู่") or "ทั่วไป"
-                    
-                    expenses_list.append({
-                        "description": desc,
-                        "category": cat,
-                        "amount": amt_f
-                    })
-                    
-                    # Build chart data
-                    category_map[cat] = category_map.get(cat, 0.0) + amt_f
-                except:
-                    continue
-            
-            # Format chart data
-            for cat, val in category_map.items():
-                chart_data.append({"name": cat, "value": round(val, 2)})
+            except Exception as sheet_err:
+                print(f"ข้ามชีต {year_sheet_name} เนื่องจาก: {sheet_err}")
                 
-        except Exception as expense_err:
-            print(f"⚠️ ไม่พบหรือข้ามแท็บ รายจ่าย: {str(expense_err)}")
+        # คำนวณเงินในคลังสุทธิ
+        net_cash = total_starting_funds + total_collected - total_expense
         
-        # Get starting cash from "รายจ่าย" sheet - look for column C = "ยอดรวมสุทธิ", then get column D (index 3) last row
-        starting_cash = 0
-        try:
-            expense_sheet = sheet.worksheet("รายจ่าย")
-            all_values = expense_sheet.get_all_values()
-            if all_values:
-                # Find last row
-                last_row = all_values[-1]
-                if len(last_row) > 3:
-                    val_str = last_row[3].strip()  # Column D (index 3)
-                    try:
-                        starting_cash = float(val_str.replace(",", "").replace("฿", "").strip())
-                    except:
-                        pass
-        except Exception as cash_err:
-            print(f"⚠️ ไม่พบเงินเริ่มต้น: {str(cash_err)}")
-        
-        # Calculate total paid and pending counts
-        paid_count = sum(per_year_data[year]["paid_count"] for year in per_year_data)
-        pending_count = sum(per_year_data[year]["pending_count"] for year in per_year_data)
-
         return {
             "total_collected": total_collected,
             "total_expense_summary": total_expense,
+            "net_cash_in_treasury": net_cash,
             "paid_count": paid_count,
             "pending_count": pending_count,
+            "students": all_students,
             "expenses": expenses_list,
-            "expense_chart_data": chart_data,
-            "students": students,
-            "starting_cash": starting_cash,
+            "expense_chart_data": [{"name": k, "value": round(v,2)} for k, v in category_map.items()],
+            "starting_cash": total_starting_funds,
             "per_year_data": per_year_data
         }
         
