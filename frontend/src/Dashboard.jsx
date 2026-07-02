@@ -13,21 +13,22 @@ const COLORS = ['#ff8c00', '#2dd4bf', '#00bcd4', '#ff6384', '#ffce56', '#8dd3c7'
 const Dashboard = () => {
   const [activeTab, setActiveTab] = useState('dashboard')
   const [data, setData] = useState({
-    total_collected: 0,
+    total_collected_items: '0 / 0',
     total_expense_summary: 0,
-    paid_count: 0,
-    pending_count: 0,
+    net_cash_in_treasury: 0,
     students: [],
     expense_chart_data: [],
     expenses: [],
     starting_cash: 0,
-    per_year_data: {}
+    per_year_data: {},
+    expense_items_count: 0
   })
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [studentTab, setStudentTab] = useState('all')
   const [selectedYear, setSelectedYear] = useState('all') // For year filter
+  const [showAllPending, setShowAllPending] = useState(false) // For showing all pending students
   const [showExpenseModal, setShowExpenseModal] = useState(false)
   const [expenseForm, setExpenseForm] = useState({ description: '', category: '', amount: '' })
   const [addExpenseError, setAddExpenseError] = useState(null)
@@ -42,8 +43,9 @@ const Dashboard = () => {
   const [vaultInput, setVaultInput] = useState('')
   const [vaultLoading, setVaultLoading] = useState(false)
 
-  // Calculate total available in vault
-  const totalAvailable = (data.starting_cash || 0) - (data.total_expense_summary || 0)
+  // Calculate paid and pending counts from students array
+  const paidCount = data.students.filter(s => s.status === 'paid').length
+  const pendingCount = data.students.filter(s => s.status === 'pending').length
 
   const fetchData = async () => {
     setRefreshing(true)
@@ -53,15 +55,15 @@ const Dashboard = () => {
       const resData = await response.json()
       console.log('🔍 Dashboard data received:', resData)
       setData({
-        total_collected: resData.total_collected || 0,
+        total_collected_items: resData.total_collected_items || '0 / 0',
         total_expense_summary: resData.total_expense_summary || 0,
-        paid_count: resData.paid_count || 0,
-        pending_count: resData.pending_count || 0,
+        net_cash_in_treasury: resData.net_cash_in_treasury || 0,
         students: resData.students || [],
         expense_chart_data: resData.expense_chart_data || [],
         expenses: resData.expenses || [],
         starting_cash: resData.starting_cash || 0,
-        per_year_data: resData.per_year_data || {}
+        per_year_data: resData.per_year_data || {},
+        expense_items_count: resData.expense_items_count || 0
       })
       // Update vault input with current starting cash
       setVaultInput((resData.starting_cash || 0).toString())
@@ -255,13 +257,16 @@ const Dashboard = () => {
               <CardContent className="p-6">
                 <div className="flex items-center justify-between mb-4">
                   <span className="text-sm font-semibold text-muted-foreground">📊 ความคืบหน้าการเก็บเงิน</span>
-                  <span className="text-sm font-bold">{data.paid_count} / {data.students.length || 0} คน</span>
+                  <span className="text-sm font-bold">{data.total_collected_items} รายการ</span>
                 </div>
                 <div className="w-full h-3 bg-secondary/20 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-gradient-to-r from-primary to-secondary rounded-full transition-all duration-500"
                     style={{
-                      width: `${data.students.length ? (data.paid_count / data.students.length) * 100 : 0}%`
+                      width: `${(() => {
+                        const [paid, total] = data.total_collected_items.split(' / ').map(Number);
+                        return total > 0 ? (paid / total) * 100 : 0;
+                      })()}%`
                     }}
                   />
                 </div>
@@ -316,7 +321,7 @@ const Dashboard = () => {
                     </div>
                     <p className="text-xs text-muted-foreground font-medium mb-1">รายจ่ายทั้งหมด</p>
                     <p className="text-2xl font-bold">{(data.total_expense_summary || 0).toLocaleString()} ฿</p>
-                    <p className="text-xs text-muted-foreground mt-1">จาก {data.expenses.length} รายการ</p>
+                    <p className="text-xs text-muted-foreground mt-1">จาก {data.expense_items_count || 0} รายการ</p>
                   </CardContent>
                 </Card>
 
@@ -324,19 +329,19 @@ const Dashboard = () => {
                   <CardContent className="p-6">
                     <div className={cn(
                       "p-2 rounded-lg w-fit mb-3",
-                      totalAvailable >= 0 ? "bg-green-500/10" : "bg-destructive/10"
+                      data.net_cash_in_treasury >= 0 ? "bg-green-500/10" : "bg-destructive/10"
                     )}>
                       <TrendingUp className={cn(
                         "w-5 h-5",
-                        totalAvailable >= 0 ? "text-green-400" : "text-destructive"
+                        data.net_cash_in_treasury >= 0 ? "text-green-400" : "text-destructive"
                       )} />
                     </div>
                     <p className="text-xs text-muted-foreground font-medium mb-1">เงินคงเหลือ</p>
                     <p className={cn(
                       "text-2xl font-bold",
-                      totalAvailable >= 0 ? "text-green-400" : "text-destructive"
+                      data.net_cash_in_treasury >= 0 ? "text-green-400" : "text-destructive"
                     )}>
-                      {totalAvailable.toLocaleString()} ฿
+                      {(data.net_cash_in_treasury || 0).toLocaleString()} ฿
                     </p>
                   </CardContent>
                 </Card>
@@ -349,14 +354,14 @@ const Dashboard = () => {
                 <CardContent className="p-6 text-center">
                   <div className="text-2xl mb-2">🟢</div>
                   <p className="text-sm text-muted-foreground font-medium mb-1">จ่ายแล้ว</p>
-                  <p className="text-3xl font-extrabold text-green-400">{data.paid_count}</p>
+                  <p className="text-3xl font-extrabold text-green-400">{paidCount}</p>
                 </CardContent>
               </Card>
               <Card className="border-destructive/30 bg-destructive/5">
                 <CardContent className="p-6 text-center">
                   <div className="text-2xl mb-2">🔴</div>
                   <p className="text-sm text-muted-foreground font-medium mb-1">ค้างจ่าย</p>
-                  <p className="text-3xl font-extrabold text-destructive">{data.pending_count}</p>
+                  <p className="text-3xl font-extrabold text-destructive">{pendingCount}</p>
                 </CardContent>
               </Card>
             </div>
@@ -668,7 +673,7 @@ const Dashboard = () => {
               <CardContent>
                 {filteredStudents.filter(s => s.status === 'pending').length > 0 ? (
                   <div className="space-y-3">
-                    {filteredStudents.filter(s => s.status === 'pending').map((student, idx) => (
+                    {(showAllPending ? filteredStudents.filter(s => s.status === 'pending') : filteredStudents.filter(s => s.status === 'pending').slice(0, 5)).map((student, idx) => (
                       <div
                         key={idx}
                         className="flex items-center justify-between p-3 rounded-lg bg-destructive/5 border border-destructive/30"
@@ -683,6 +688,15 @@ const Dashboard = () => {
                         </Button>
                       </div>
                     ))}
+                    {filteredStudents.filter(s => s.status === 'pending').length > 5 && (
+                      <Button
+                        onClick={() => setShowAllPending(!showAllPending)}
+                        variant="ghost"
+                        className="w-full text-sm"
+                      >
+                        {showAllPending ? 'แสดงน้อยลง' : `แสดงทั้งหมด (${filteredStudents.filter(s => s.status === 'pending').length} คน)`}
+                      </Button>
+                    )}
                   </div>
                 ) : (
                   <div className="text-center py-8">
