@@ -485,6 +485,13 @@ async def get_dashboard_summary():
                 # หาคอลัมน์ ยอดรวมรายบุคคล (คอลัมน์สุดท้ายของตาราง)
                 total_col_idx = len(headers) - 1
                 
+                # Get expected amounts config for this year
+                expected_config = EXPECTED_AMOUNTS.get(year_sheet_name, {})
+                # For Year 3 and 4, if no config, use default 100 for all columns from 3 to total_col_idx-1
+                if not expected_config and year_sheet_name in ["ปี3", "ปี4"]:
+                    for col in range(4, total_col_idx + 1):  # 1-indexed
+                        expected_config[col] = 100
+                
                 # ดึงเงินสุทธิที่เก็บได้ของชั้นปีนี้จากบรรทัดสุดท้ายโดยตรง
                 year_total_collected = clean_numeric(summary_row[total_col_idx]) if total_col_idx < len(summary_row) else 0.0
                 
@@ -532,16 +539,18 @@ async def get_dashboard_summary():
                     total_shortage = 0.0
                     
                     for col_idx in range(3, total_col_idx):
+                        col_1indexed = col_idx + 1
+                        month_expected = expected_config.get(col_1indexed, 0)
+                        
                         if col_idx >= len(row):
                             continue
                         
-                        # ค้นหาเกณฑ์เงินที่ต้องจ่ายของช่องนี้จากแถวสรุปยอด หรือ Default จากระบบชีต
-                        # หากช่องนั้นๆ ในบรรทัดสุดท้ายมีตัวเลขอยู่ แสดงว่าคอลัมน์นั้นต้องมีการจัดเก็บเงิน
-                        expected_cell_val = clean_numeric(summary_row[col_idx])
-                        month_expected = 100.0 if expected_cell_val > 0 else 50.0  # ปรับ Dynamic ตามลักษณะการจัดเก็บ
-                        
                         cell_val_str = str(row[col_idx]).strip()
                         cell_val = clean_numeric(cell_val_str)
+                        
+                        # ถ้าไม่มีค่าที่คาดหวัง (คอลัมน์ไม่อยู่ใน config) ให้ข้าม
+                        if month_expected == 0:
+                            continue
                         
                         # เงื่อนไขสถานะพิเศษ: ถ้าช่องว่าง ไม่นับว่าค้างจ่าย
                         if is_special_status and not cell_val_str:

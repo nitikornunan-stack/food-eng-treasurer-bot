@@ -648,15 +648,18 @@ const Dashboard = () => {
                 <CardTitle className="text-lg">📊 รายละเอียดค่าใช้จ่าย</CardTitle>
               </CardHeader>
               <CardContent>
-                {data.expense_chart_data.length > 0 ? (
+                {data.expenses.length > 0 ? (
                   <div className="space-y-3">
-                    {data.expense_chart_data.map((item, idx) => (
+                    {data.expenses.map((item, idx) => (
                       <div
                         key={idx}
                         className="flex items-center justify-between p-3 rounded-lg bg-secondary/5 border border-border"
                       >
-                        <span className="font-medium">{item.name}</span>
-                        <span className="font-bold text-secondary">{item.value.toLocaleString()} ฿</span>
+                        <div className="flex-1">
+                          <p className="font-medium">{item.description}</p>
+                          <p className="text-xs text-muted-foreground">{item.category} {item.date ? `• ${item.date}` : ''}</p>
+                        </div>
+                        <span className="font-bold text-secondary">{item.amount.toLocaleString()} ฿</span>
                       </div>
                     ))}
                   </div>
