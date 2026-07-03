@@ -400,216 +400,219 @@ def handle_image(event):
     except Exception as e:
         print(f"❌ {str(e)}")
 
+def get_realtime_data():
+    sheet = gc.open_by_key(SPREADSHEET_ID)
+    expense_sheet = sheet.worksheet("รายจ่าย")
+    
+    # 1. ดึงข้อมูลรายจ่ายแบบสดๆ Real-time
+    expense_rows = expense_sheet.get_all_values()
+    headers_expense = [h.strip() for h in expense_rows[0]] if expense_rows else []
+    
+    total_starting_funds = 0.0
+    total_expense = 0.0
+    expenses_list = []
+    category_map = {}
+    
+    # หาดัชนีคอลัมน์ของชีตรายจ่าย
+    col_c_idx = 2  # คอลัมน์ C (0-indexed)
+    col_d_idx = 3  # คอลัมน์ D (0-indexed)
+    
+    # ดึงค่าผลรวมจากบรรทัดสุดท้ายของชีตรายจ่าย
+    if len(expense_rows) > 1:
+        last_row = expense_rows[-1]
+        if len(last_row) > col_c_idx:
+            total_starting_funds = clean_numeric(last_row[col_c_idx])
+        if len(last_row) > col_d_idx:
+            total_expense = clean_numeric(last_row[col_d_idx])
+
+    # วนลูปเก็บรายละเอียดค่าใช้จ่ายจริง (ข้ามหัวตารางและบรรทัดสรุปผลท้ายสุด)
+    for row in expense_rows[1:-1]:
+        if not row or len(row) < 3:
+            continue
+        
+        # ตรวจสอบหาคอลัมน์เพื่อดึงข้อมูลให้ถูกต้องตามโครงสร้างตาราง
+        amount_val = 0.0
+        desc = ""
+        cat = "อื่นๆ"
+        date_str = ""
+        
+        for col_idx, h in enumerate(headers_expense):
+            if col_idx >= len(row):
+                continue
+            val = str(row[col_idx]).strip()
+            
+            if "ค่าใช้จ่าย" in h:
+                amount_val = clean_numeric(val)
+            elif "รายละเอียด" in h or "รายการ" in h:
+                desc = val
+            elif "หมวดหมู่" in h:
+                cat = val if val else "อื่นๆ"
+            elif "วันที่" in h:
+                date_str = val
+
+        if amount_val > 0 or desc:
+            if amount_val > 0:
+                category_map[cat] = category_map.get(cat, 0.0) + amount_val
+            
+            expenses_list.append({
+                "description": desc,
+                "category": cat,
+                "amount": amount_val,
+                "date": date_str
+            })
+
+    # 2. ประมวลผลข้อมูลแต่ละชั้นปีแบบ Real-time (ไม่ใช้เลขค่าคงที่ล็อกตายตัว)
+    years = ["ปี1", "ปี2", "ปี3", "ปี4"]
+    all_students = []
+    per_year_data = {}
+    
+    # ตัวนับหน่วยเป็น "รายการ" (ความคืบหน้าการเก็บเงิน)
+    total_paid_items = 0
+    total_expected_items = 0
+    
+    for year_sheet_name in years:
+        try:
+            year_sheet = sheet.worksheet(year_sheet_name)
+            rows = year_sheet.get_all_values()
+            if not rows or len(rows) < 2:
+                continue
+            
+            headers = [h.strip() for h in rows[0]]
+            summary_row_idx = 60  # Row 61 in Google Sheets is 0-indexed 60
+            summary_row = rows[summary_row_idx] if len(rows) > summary_row_idx else []
+            
+            # หาคอลัมน์ ยอดรวมรายบุคคล (คอลัมน์สุดท้ายของตาราง)
+            total_col_idx = len(headers) - 1
+            
+            # Get expected amounts config for this year
+            expected_config = EXPECTED_AMOUNTS.get(year_sheet_name, {})
+            # For Year 3 and 4, if no config, use default 100 for all columns from 3 to total_col_idx-1
+            if not expected_config and year_sheet_name in ["ปี3", "ปี4"]:
+                for col in range(4, total_col_idx + 1):  # 1-indexed
+                    expected_config[col] = 100
+            
+            # ดึงเงินสุทธิที่เก็บได้ของชั้นปีนี้จากบรรทัดสุดท้ายโดยตรง
+            year_total_collected = clean_numeric(summary_row[total_col_idx]) if total_col_idx < len(summary_row) else 0.0
+            
+            per_year_data[year_sheet_name] = {
+                "total_collected": year_total_collected,
+                "students_count": 0,
+                "paid_count": 0,
+                "pending_count": 0,
+                "monthly_data": {}
+            }
+            
+            # อ่านยอดรวมรายเดือนจากบรรทัดสรุปผลท้ายตารางส่งไปให้แดชบอร์ดแสดงผล
+            for col_idx in range(3, total_col_idx):
+                if col_idx < len(headers) and col_idx < len(summary_row):
+                    m_name = headers[col_idx]
+                    per_year_data[year_sheet_name]["monthly_data"][m_name] = clean_numeric(summary_row[col_idx])
+
+            year_active_students = 0
+            year_paid_count = 0
+            year_pending_count = 0
+
+            # วนลูปอ่านข้อมูลรายบุคคล (ข้ามหัวตาราง และข้ามบรรทัดสรุปยอดที่ 61)
+            for row_idx, row in enumerate(rows[1:summary_row_idx], 2):
+                if len(row) < 3:
+                    continue
+                    
+                student_name = str(row[1]).strip()
+                status = str(row[2]).strip()
+                
+                if not student_name or "รวม" in student_name or "ยอดรวม" in student_name:
+                    continue
+                
+                # ตรวจสอบสถานะพิเศษ (พ้นสภาพ / ลาออก / ขาดการติดต่อ)
+                is_special_status = any(kw in status for kw in ["พ้นสภาพ", "ลาออก", "ถอนสภาพ", "ขาดการติดต่อ"])
+                
+                if "\n" in student_name:
+                    student_name = student_name.split("\n")[0]
+                    
+                year_active_students += 1
+                
+                # ตรวจสอบการจ่ายเงินรายเดือนของนักศึกษาคนนี้, คอลัมนัน index 3 ถึงก่อนคอลัมน์ยอดรวม)
+                individual_paid_items = 0
+                individual_expected_items = 0
+                has_pending_month = False
+                total_shortage = 0.0
+                
+                for col_idx in range(3, total_col_idx):
+                    col_1indexed = col_idx + 1
+                    month_expected = expected_config.get(col_1indexed, 0)
+                    
+                    if col_idx >= len(row):
+                        continue
+                    
+                    cell_val_str = str(row[col_idx]).strip()
+                    cell_val = clean_numeric(cell_val_str)
+                    
+                    # ถ้าไม่มีค่าที่คาดหวัง (คอลัมน์ไม่อยู่ใน config) ให้ข้าม
+                    if month_expected == 0:
+                        continue
+                    
+                    # เงื่อนไขสถานะพิเศษ: ถ้าช่องว่าง ไม่นับว่าค้างจ่าย
+                    if is_special_status and not cell_val_str:
+                        continue
+                        
+                    individual_expected_items += 1
+                    total_expected_items += 1
+                    
+                    if cell_val >= month_expected and cell_val > 0:
+                        individual_paid_items += 1
+                        total_paid_items += 1
+                    else:
+                        has_pending_month = True
+                        total_shortage += (month_expected - cell_val)
+                
+                actual_total_paid = clean_numeric(row[total_col_idx]) if total_col_idx < len(row) else 0.0
+                
+                # ตัดสินสถานะภาพการค้างชำระกองกลาง
+                if not has_pending_month:
+                    student_status = "paid"
+                    student_status_text = "จ่ายครบแล้ว"
+                    year_paid_count += 1
+                else:
+                    student_status = "pending"
+                    student_status_text = f"ค้างจ่าย (ขาดอีก {total_shortage:,.0f} ฿)"
+                    year_pending_count += 1
+                    
+                all_students.append({
+                    "id": f"{year_sheet_name}-{row_idx}",
+                    "name": student_name,
+                    "year": year_sheet_name,
+                    "amount_paid": actual_total_paid,
+                    "status": student_status,
+                    "status_text": student_status_text,
+                    "is_special": is_special_status
+                })
+                
+            per_year_data[year_sheet_name]["students_count"] = year_active_students
+            per_year_data[year_sheet_name]["paid_count"] = year_paid_count
+            per_year_data[year_sheet_name]["pending_count"] = year_pending_count
+            
+        except Exception as sheet_err:
+            print(f"เกิดข้อผิดพลาดในการคำนวณชีต {year_sheet_name}: {sheet_err}")
+            
+    #คำนวณเงินคงเหลือหลักสุทธิให้ตรงกันเป๊ะ
+    net_cash = total_starting_funds - total_expense
+    
+    return {
+        "total_collected_items": f"{total_paid_items} / {total_expected_items}", # ส่งไปแมปที่กล่องความคืบหน้าแทนหน่วยคน
+        "total_expense_summary": total_expense,
+        "net_cash_in_treasury": net_cash,
+        "students": all_students,
+        "expenses": expenses_list, # รายละเอียดประวัติค่าใช้จ่ายทั้งหมดส่งไปดึงขึ้นตารางเรียลไทม์
+        "expense_chart_data": [{"name": k, "value": round(v, 2)} for k, v in category_map.items()], # ส่งไปวาดรูปวงกลมสัดส่วนค่าใช้จ่ายเรียลไทม์
+        "starting_cash": total_starting_funds,
+        "per_year_data": per_year_data,
+        "expense_items_count": len(expenses_list) # อิงจำนวนรายการจากความยาวของอาร์เรย์จริงในกูเกิลชีต
+    }
+
 @app.get("/api/dashboard/summary")
 async def get_dashboard_summary():
     try:
-        sheet = gc.open_by_key(SPREADSHEET_ID)
-        expense_sheet = sheet.worksheet("รายจ่าย")
-        
-        # 1. ดึงข้อมูลรายจ่ายแบบสดๆ Real-time
-        expense_rows = expense_sheet.get_all_values()
-        headers_expense = [h.strip() for h in expense_rows[0]] if expense_rows else []
-        
-        total_starting_funds = 0.0
-        total_expense = 0.0
-        expenses_list = []
-        category_map = {}
-        
-        # หาดัชนีคอลัมน์ของชีตรายจ่าย
-        col_c_idx = 2  # คอลัมน์ C (0-indexed)
-        col_d_idx = 3  # คอลัมน์ D (0-indexed)
-        
-        # ดึงค่าผลรวมจากบรรทัดสุดท้ายของชีตรายจ่าย
-        if len(expense_rows) > 1:
-            last_row = expense_rows[-1]
-            if len(last_row) > col_c_idx:
-                total_starting_funds = clean_numeric(last_row[col_c_idx])
-            if len(last_row) > col_d_idx:
-                total_expense = clean_numeric(last_row[col_d_idx])
-
-        # วนลูปเก็บรายละเอียดค่าใช้จ่ายจริง (ข้ามหัวตารางและบรรทัดสรุปผลท้ายสุด)
-        for row in expense_rows[1:-1]:
-            if not row or len(row) < 3:
-                continue
-            
-            # ตรวจสอบหาคอลัมน์เพื่อดึงข้อมูลให้ถูกต้องตามโครงสร้างตาราง
-            amount_val = 0.0
-            desc = ""
-            cat = "อื่นๆ"
-            date_str = ""
-            
-            for col_idx, h in enumerate(headers_expense):
-                if col_idx >= len(row):
-                    continue
-                val = str(row[col_idx]).strip()
-                
-                if "ค่าใช้จ่าย" in h:
-                    amount_val = clean_numeric(val)
-                elif "รายละเอียด" in h or "รายการ" in h:
-                    desc = val
-                elif "หมวดหมู่" in h:
-                    cat = val if val else "อื่นๆ"
-                elif "วันที่" in h:
-                    date_str = val
-
-            if amount_val > 0 or desc:
-                if amount_val > 0:
-                    category_map[cat] = category_map.get(cat, 0.0) + amount_val
-                
-                expenses_list.append({
-                    "description": desc,
-                    "category": cat,
-                    "amount": amount_val,
-                    "date": date_str
-                })
-
-        # 2. ประมวลผลข้อมูลแต่ละชั้นปีแบบ Real-time (ไม่ใช้เลขค่าคงที่ล็อกตายตัว)
-        years = ["ปี1", "ปี2", "ปี3", "ปี4"]
-        all_students = []
-        per_year_data = {}
-        
-        # ตัวนับหน่วยเป็น "รายการ" (ความคืบหน้าการเก็บเงิน)
-        total_paid_items = 0
-        total_expected_items = 0
-        
-        for year_sheet_name in years:
-            try:
-                year_sheet = sheet.worksheet(year_sheet_name)
-                rows = year_sheet.get_all_values()
-                if not rows or len(rows) < 2:
-                    continue
-                
-                headers = [h.strip() for h in rows[0]]
-                summary_row_idx = 60  # Row 61 in Google Sheets is 0-indexed 60
-                summary_row = rows[summary_row_idx] if len(rows) > summary_row_idx else []
-                
-                # หาคอลัมน์ ยอดรวมรายบุคคล (คอลัมน์สุดท้ายของตาราง)
-                total_col_idx = len(headers) - 1
-                
-                # Get expected amounts config for this year
-                expected_config = EXPECTED_AMOUNTS.get(year_sheet_name, {})
-                # For Year 3 and 4, if no config, use default 100 for all columns from 3 to total_col_idx-1
-                if not expected_config and year_sheet_name in ["ปี3", "ปี4"]:
-                    for col in range(4, total_col_idx + 1):  # 1-indexed
-                        expected_config[col] = 100
-                
-                # ดึงเงินสุทธิที่เก็บได้ของชั้นปีนี้จากบรรทัดสุดท้ายโดยตรง
-                year_total_collected = clean_numeric(summary_row[total_col_idx]) if total_col_idx < len(summary_row) else 0.0
-                
-                per_year_data[year_sheet_name] = {
-                    "total_collected": year_total_collected,
-                    "students_count": 0,
-                    "paid_count": 0,
-                    "pending_count": 0,
-                    "monthly_data": {}
-                }
-                
-                # อ่านยอดรวมรายเดือนจากบรรทัดสรุปผลท้ายตารางส่งไปให้แดชบอร์ดแสดงผล
-                for col_idx in range(3, total_col_idx):
-                    if col_idx < len(headers) and col_idx < len(summary_row):
-                        m_name = headers[col_idx]
-                        per_year_data[year_sheet_name]["monthly_data"][m_name] = clean_numeric(summary_row[col_idx])
-
-                year_active_students = 0
-                year_paid_count = 0
-                year_pending_count = 0
-
-                # วนลูปอ่านข้อมูลรายบุคคล (ข้ามหัวตาราง และข้ามบรรทัดสรุปยอดที่ 61)
-                for row_idx, row in enumerate(rows[1:summary_row_idx], 2):
-                    if len(row) < 3:
-                        continue
-                        
-                    student_name = str(row[1]).strip()
-                    status = str(row[2]).strip()
-                    
-                    if not student_name or "รวม" in student_name or "ยอดรวม" in student_name:
-                        continue
-                    
-                    # ตรวจสอบสถานะพิเศษ (พ้นสภาพ / ลาออก / ขาดการติดต่อ)
-                    is_special_status = any(kw in status for kw in ["พ้นสภาพ", "ลาออก", "ถอนสภาพ", "ขาดการติดต่อ"])
-                    
-                    if "\n" in student_name:
-                        student_name = student_name.split("\n")[0]
-                        
-                    year_active_students += 1
-                    
-                    # ตรวจสอบการจ่ายเงินรายเดือนของนักศึกษาคนนี้, คอลัมนัน index 3 ถึงก่อนคอลัมน์ยอดรวม)
-                    individual_paid_items = 0
-                    individual_expected_items = 0
-                    has_pending_month = False
-                    total_shortage = 0.0
-                    
-                    for col_idx in range(3, total_col_idx):
-                        col_1indexed = col_idx + 1
-                        month_expected = expected_config.get(col_1indexed, 0)
-                        
-                        if col_idx >= len(row):
-                            continue
-                        
-                        cell_val_str = str(row[col_idx]).strip()
-                        cell_val = clean_numeric(cell_val_str)
-                        
-                        # ถ้าไม่มีค่าที่คาดหวัง (คอลัมน์ไม่อยู่ใน config) ให้ข้าม
-                        if month_expected == 0:
-                            continue
-                        
-                        # เงื่อนไขสถานะพิเศษ: ถ้าช่องว่าง ไม่นับว่าค้างจ่าย
-                        if is_special_status and not cell_val_str:
-                            continue
-                            
-                        individual_expected_items += 1
-                        total_expected_items += 1
-                        
-                        if cell_val >= month_expected and cell_val > 0:
-                            individual_paid_items += 1
-                            total_paid_items += 1
-                        else:
-                            has_pending_month = True
-                            total_shortage += (month_expected - cell_val)
-                    
-                    actual_total_paid = clean_numeric(row[total_col_idx]) if total_col_idx < len(row) else 0.0
-                    
-                    # ตัดสินสถานะภาพการค้างชำระกองกลาง
-                    if not has_pending_month:
-                        student_status = "paid"
-                        student_status_text = "จ่ายครบแล้ว"
-                        year_paid_count += 1
-                    else:
-                        student_status = "pending"
-                        student_status_text = f"ค้างจ่าย (ขาดอีก {total_shortage:,.0f} ฿)"
-                        year_pending_count += 1
-                        
-                    all_students.append({
-                        "id": f"{year_sheet_name}-{row_idx}",
-                        "name": student_name,
-                        "year": year_sheet_name,
-                        "amount_paid": actual_total_paid,
-                        "status": student_status,
-                        "status_text": student_status_text,
-                        "is_special": is_special_status
-                    })
-                    
-                per_year_data[year_sheet_name]["students_count"] = year_active_students
-                per_year_data[year_sheet_name]["paid_count"] = year_paid_count
-                per_year_data[year_sheet_name]["pending_count"] = year_pending_count
-                
-            except Exception as sheet_err:
-                print(f"เกิดข้อผิดพลาดในการคำนวณชีต {year_sheet_name}: {sheet_err}")
-                
-        #คำนวณเงินคงเหลือหลักสุทธิให้ตรงกันเป๊ะ
-        net_cash = total_starting_funds - total_expense
-        
-        return {
-            "total_collected_items": f"{total_paid_items} / {total_expected_items}", # ส่งไปแมปที่กล่องความคืบหน้าแทนหน่วยคน
-            "total_expense_summary": total_expense,
-            "net_cash_in_treasury": net_cash,
-            "students": all_students,
-            "expenses": expenses_list, # รายละเอียดประวัติค่าใช้จ่ายทั้งหมดส่งไปดึงขึ้นตารางเรียลไทม์
-            "expense_chart_data": [{"name": k, "value": round(v, 2)} for k, v in category_map.items()], # ส่งไปวาดรูปวงกลมสัดส่วนค่าใช้จ่ายเรียลไทม์
-            "starting_cash": total_starting_funds,
-            "per_year_data": per_year_data,
-            "expense_items_count": len(expenses_list) # อิงจำนวนรายการจากความยาวของอาร์เรย์จริงในกูเกิลชีต
-        }
+        return get_realtime_data()
         
     except Exception as e:
         import traceback
@@ -719,86 +722,49 @@ async def set_starting_cash(request: StartingCashRequest):
 @app.post("/api/ai/chat")
 async def ai_chat(request: AIChatRequest):
     try:
-        # First, get current financial data to provide context to the AI
-        expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
-        all_expenses = expense_sheet.get_all_records()
+        # First, get real-time data from our helper function!
+        data = get_realtime_data()
         
-        total_expense = 0
-        category_map = {}
-        for item in all_expenses:
-            cost = clean_numeric(item.get('ค่าใช้จ่าย (ทั้งหมด)', 0))
-            category = str(item.get('หมวดหมู่', 'อื่นๆ')).strip()
-            if cost > 0:
-                total_expense += cost
-                category_map[category] = category_map.get(category, 0.0) + cost
-        
-        # Get student data from all years to calculate total_collected
-        total_collected = 0
-        years = ["ปี1", "ปี2", "ปี3", "ปี4"]
-        paid_count = 0
-        pending_count = 0
-        
-        for year_sheet_name in years:
-            try:
-                year_sheet = sheet.worksheet(year_sheet_name)
-                rows = year_sheet.get_all_values()
-                if not rows:
-                    continue
-                
-                headers = rows[0]
-                total_col_idx = len(headers) - 1
-                summary_row = rows[-1]
-                
-                if total_col_idx < len(summary_row):
-                    total_collected += clean_numeric(summary_row[total_col_idx])
-                
-                # Count paid/pending students
-                for row in rows[1:-1]:
-                    if len(row) < 3:
-                        continue
-                    student_name = row[1].strip()
-                    status_col = row[2].strip() if len(row) > 2 else ""
-                    
-                    if not student_name or "ยอดรวม" in student_name or "รวม" in student_name:
-                        continue
-                    if any(kw in status_col for kw in ["พ้นสภาพ", "ลาออก", "ถอนสภาพ"]):
-                        continue
-                        
-                    actual_paid = 0
-                    if total_col_idx < len(row):
-                        actual_paid = clean_numeric(row[total_col_idx])
-                        
-                    required_amount = 0
-                    if year_sheet_name == "ปี1":
-                        required_amount = 600
-                    elif year_sheet_name == "ปี2":
-                        required_amount = 550
-                    elif year_sheet_name == "ปี3":
-                        now = datetime.now(thailand_tz)
-                        required_amount = 100 if now.month >=7 else 50
-                        
-                    if actual_paid >= required_amount:
-                        paid_count += 1
-                    else:
-                        pending_count +=1
-                        
-            except:
-                continue
-                
-        # Prepare context
+        # Prepare context with real-time data for AI!
         context = f"""
-Current financial data for Food Engineering department:
-- Total collected: {total_collected:.2f} THB
-- Total expenses: {total_expense:.2f} THB
-- Students who have paid: {paid_count}
-- Students who haven't paid yet: {pending_count}
-- Expense breakdown by category: {', '.join([f'{cat}: {val:.2f} THB' for cat, val in category_map.items()])}
-        """
+You are an AI financial assistant for the Food Engineering Department Treasurer. Use the following REAL-TIME data to answer the user's question in Thai only!
+
+**Current Financial Data (Real-Time from Google Sheets):**
+1. Starting Cash (เงินเริ่มต้น): {data['starting_cash']:,.0f} THB
+2. Total Expenses (รายจ่ายทั้งหมด): {data['total_expense_summary']:,.0f} THB
+3. Net Cash Left (เงินคงเหลือ): {data['net_cash_in_treasury']:,.0f} THB
+4. Collection Progress (ความคืบหน้า): {data['total_collected_items']} items
+5. Number of Expense Items: {data['expense_items_count']}
+
+**Per Year Summary:**
+"""
+        for year, year_data in data['per_year_data'].items():
+            context += f"- {year}: \n"
+            context += f"  - Collected (เก็บได้): {year_data['total_collected']:,.0f} THB\n"
+            context += f"  - Paid (จ่ายครบ): {year_data['paid_count']} people\n"
+            context += f"  - Pending (ค้างจ่าย): {year_data['pending_count']} people\n"
+            if year_data['monthly_data']:
+                context += f"  - Monthly Data:\n"
+                for month, amount in year_data['monthly_data'].items():
+                    context += f"    - {month}: {amount:,.0f} THB\n"
         
-        # Use Gemini as fallback (or replace with your Llama API)
-        # For Llama 3.3 70B Versatile, you need to use the appropriate API
+        context += f"\n**Expense Breakdown (Category):**\n"
+        for item in data['expense_chart_data']:
+            context += f"- {item['name']}: {item['value']:,.0f} THB\n"
+        
+        context += f"\n**Pending Students (ค้างจ่าย):**\n"
+        pending_students = [s for s in data['students'] if s['status'] == 'pending']
+        if pending_students:
+            for student in pending_students[:10]:  # Show first 10 to keep context short
+                context += f"- {student['name']} ({student['year']}): {student['status_text']}\n"
+            if len(pending_students) > 10:
+                context += f"- ... and {len(pending_students) - 10} more\n"
+        
+        context += f"\n**Answer the user's question in THAI only! Use the real-time data above!**"
+        
+        # Use AI (you can replace this with Llama API!)
         try:
-            prompt = f"{context}\n\nUser question: {request.message}"
+            prompt = f"{context}\n\nUser's question (in Thai): {request.message}"
             response = ai_client.models.generate_content(
                 model='gemini-2.5-flash',
                 contents=[prompt],

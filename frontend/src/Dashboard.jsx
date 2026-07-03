@@ -32,6 +32,8 @@ const Dashboard = () => {
   const [showExpenseModal, setShowExpenseModal] = useState(false)
   const [expenseForm, setExpenseForm] = useState({ description: '', category: '', amount: '' })
   const [addExpenseError, setAddExpenseError] = useState(null)
+  const [lastUpdated, setLastUpdated] = useState(null) // New: last updated timestamp
+  const [autoRefresh, setAutoRefresh] = useState(true) // New: auto-refresh toggle
 
   // AI Chat state
   const [aiMessages, setAiMessages] = useState([])
@@ -67,6 +69,7 @@ const Dashboard = () => {
       })
       // Update vault input with current starting cash
       setVaultInput((resData.starting_cash || 0).toString())
+      setLastUpdated(new Date()) // New: update last updated time
     } catch (err) {
       console.error('❌ Error fetching dashboard data:', err)
       setAddExpenseError('ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้')
@@ -75,6 +78,17 @@ const Dashboard = () => {
       setRefreshing(false)
     }
   }
+
+  // Auto-refresh every 30 seconds if enabled
+  useEffect(() => {
+    let interval;
+    if (autoRefresh) {
+      interval = setInterval(() => {
+        fetchData()
+      }, 30000); // 30 seconds
+    }
+    return () => clearInterval(interval);
+  }, [autoRefresh]);
 
   // Handle vault update with backend sync
   const handleUpdateVault = async (e) => {
@@ -241,15 +255,30 @@ const Dashboard = () => {
                 FOOD ENG TREASURER
               </h1>
               <p className="text-muted-foreground text-sm mt-1">ระบบแคชบอร์ดเหรัญญิกสาขา</p>
-              <Button
-                onClick={fetchData}
-                disabled={refreshing}
-                variant="default"
-                className="mt-4 gap-2"
-              >
-                <RefreshCw className={cn("w-4 h-4", refreshing && "animate-spin")} />
-                {refreshing ? 'กำลังอัปเดต...' : 'อัปเดตข้อมูล'}
-              </Button>
+              <div className="flex items-center justify-center gap-2 mt-4">
+                <Button
+                  onClick={fetchData}
+                  disabled={refreshing}
+                  variant="default"
+                  className="gap-2"
+                >
+                  <RefreshCw className={cn("w-4 h-4", refreshing && "animate-spin")} />
+                  {refreshing ? 'กำลังอัปเดต...' : 'อัปเดตข้อมูล'}
+                </Button>
+                <Button
+                  onClick={() => setAutoRefresh(!autoRefresh)}
+                  variant="secondary"
+                  className="gap-2"
+                >
+                  <div className={cn("w-3 h-3 rounded-full", autoRefresh ? "bg-green-400" : "bg-destructive")} />
+                  {autoRefresh ? "Auto-refresh ON" : "Auto-refresh OFF"}
+                </Button>
+              </div>
+              {lastUpdated && (
+                <p className="text-xs text-muted-foreground mt-2">
+                  อัปเดตล่าสุด: {lastUpdated.toLocaleTimeString('th-TH')} {lastUpdated.toLocaleDateString('th-TH')}
+                </p>
+              )}
             </div>
 
             {/* Mini Status Summary */}
