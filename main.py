@@ -480,7 +480,8 @@ async def get_dashboard_summary():
                     continue
                 
                 headers = [h.strip() for h in rows[0]]
-                summary_row = rows[-1]  # แถวสรุปผลลัพธ์บรรทัดสุดท้าย
+                summary_row_idx = 60  # Row 61 in Google Sheets is 0-indexed 60
+                summary_row = rows[summary_row_idx] if len(rows) > summary_row_idx else []
                 
                 # หาคอลัมน์ ยอดรวมรายบุคคล (คอลัมน์สุดท้ายของตาราง)
                 total_col_idx = len(headers) - 1
@@ -513,8 +514,8 @@ async def get_dashboard_summary():
                 year_paid_count = 0
                 year_pending_count = 0
 
-                # วนลูปอ่านข้อมูลรายบุคคล (ข้ามหัวตาราง และข้ามบรรทัดสรุปยอดสุดท้าย)
-                for row_idx, row in enumerate(rows[1:-1], 2):
+                # วนลูปอ่านข้อมูลรายบุคคล (ข้ามหัวตาราง และข้ามบรรทัดสรุปยอดที่ 61)
+                for row_idx, row in enumerate(rows[1:summary_row_idx], 2):
                     if len(row) < 3:
                         continue
                         
