@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts'
-import { RefreshCw, Plus, MessageSquare, Users, DollarSign, TrendingDown, TrendingUp, Wallet, Menu } from 'lucide-react'
+import {
+  RefreshCw, Plus, Users, TrendingDown, TrendingUp, Wallet,
+  ChevronDown, PieChart as PieChartIcon, Receipt, Bot
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -9,10 +12,13 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { cn } from '@/lib/utils'
 import { apiFetch, AuthError } from '@/lib/api'
 
-const COLORS = ['#ff8c00', '#2dd4bf', '#00bcd4', '#ff6384', '#ffce56', '#8dd3c7', '#ffffb3', '#bebada']
+// Categorical palette validated for the app's dark surface with
+// scripts/validate_palette.js (CVD-safe adjacent-pair contrast) — swapped in for
+// the previous ad-hoc hex list, which failed the lightness/chroma checks.
+const COLORS = ['#3987e5', '#199e70', '#c98500', '#008300', '#9085e9', '#e66767', '#d55181', '#d95926']
 
 const Dashboard = ({ onAuthError }) => {
-  const [activeTab, setActiveTab] = useState('dashboard')
+  const [activeTab, setActiveTab] = useState('overview')
   const [data, setData] = useState({
     total_collected_items: '0 / 0',
     total_expense_summary: 0,
@@ -29,7 +35,7 @@ const Dashboard = ({ onAuthError }) => {
   const [searchTerm, setSearchTerm] = useState('')
   const [studentTab, setStudentTab] = useState('all')
   const [selectedYear, setSelectedYear] = useState('all') // For year filter
-  const [showAllPending, setShowAllPending] = useState(false) // For showing all pending students
+  const [expandedYears, setExpandedYears] = useState({}) // Per-year breakdown accordion state
   const [showExpenseModal, setShowExpenseModal] = useState(false)
   const [expenseForm, setExpenseForm] = useState({ description: '', category: '', amount: '' })
   const [addExpenseError, setAddExpenseError] = useState(null)
@@ -278,43 +284,34 @@ const Dashboard = ({ onAuthError }) => {
         <div className="sticky top-0 bg-background pt-4 pb-2 z-40">
           <div className="flex gap-2 bg-muted p-2 rounded-2xl border border-border">
             <button
-              onClick={() => setActiveTab('dashboard')}
+              onClick={() => setActiveTab('overview')}
               className={cn(
-                "flex-1 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
-                activeTab === 'dashboard'
+                "flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
+                activeTab === 'overview'
                   ? "bg-primary text-primary-foreground shadow-lg"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
-              📊 แดชบอร์ด
-            </button>
-            <button
-              onClick={() => setActiveTab('summary')}
-              className={cn(
-                "flex-1 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
-                activeTab === 'summary'
-                  ? "bg-primary text-primary-foreground shadow-lg"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              📋 สรุปยอด
+              <PieChartIcon className="w-4 h-4" />
+              ภาพรวม
             </button>
             <button
               onClick={() => setActiveTab('ai')}
               className={cn(
-                "flex-1 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
+                "flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
                 activeTab === 'ai'
                   ? "bg-primary text-primary-foreground shadow-lg"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
-              🤖 AI
+              <Bot className="w-4 h-4" />
+              ผู้ช่วย AI
             </button>
           </div>
         </div>
 
-        {/* Dashboard Tab */}
-        {activeTab === 'dashboard' && (
+        {/* Overview Tab */}
+        {activeTab === 'overview' && (
           <div className="space-y-6 animate-slide-up">
             {/* Header */}
             <div className="text-center pt-4 pb-2">
@@ -448,19 +445,26 @@ const Dashboard = ({ onAuthError }) => {
             </div>
 
             {/* Status Cards */}
-            <div className="grid grid-cols-2 gap-4" style={{ animationDelay: '0.4s' }}>
+            <div className="grid grid-cols-3 gap-3" style={{ animationDelay: '0.4s' }}>
+              <Card className="border-border">
+                <CardContent className="p-4 text-center">
+                  <Users className="w-5 h-5 mx-auto mb-2 text-muted-foreground" />
+                  <p className="text-xs text-muted-foreground font-medium mb-1">ทั้งหมด</p>
+                  <p className="text-2xl font-extrabold">{paidCount + pendingCount}</p>
+                </CardContent>
+              </Card>
               <Card className="border-green-500/30 bg-green-500/5">
-                <CardContent className="p-6 text-center">
-                  <div className="text-2xl mb-2">🟢</div>
-                  <p className="text-sm text-muted-foreground font-medium mb-1">จ่ายแล้ว</p>
-                  <p className="text-3xl font-extrabold text-green-400">{paidCount}</p>
+                <CardContent className="p-4 text-center">
+                  <div className="text-xl mb-2">🟢</div>
+                  <p className="text-xs text-muted-foreground font-medium mb-1">จ่ายแล้ว</p>
+                  <p className="text-2xl font-extrabold text-green-400">{paidCount}</p>
                 </CardContent>
               </Card>
               <Card className="border-destructive/30 bg-destructive/5">
-                <CardContent className="p-6 text-center">
-                  <div className="text-2xl mb-2">🔴</div>
-                  <p className="text-sm text-muted-foreground font-medium mb-1">ค้างจ่าย</p>
-                  <p className="text-3xl font-extrabold text-destructive">{pendingCount}</p>
+                <CardContent className="p-4 text-center">
+                  <div className="text-xl mb-2">🔴</div>
+                  <p className="text-xs text-muted-foreground font-medium mb-1">ค้างจ่าย</p>
+                  <p className="text-2xl font-extrabold text-destructive">{pendingCount}</p>
                 </CardContent>
               </Card>
             </div>
@@ -468,7 +472,10 @@ const Dashboard = ({ onAuthError }) => {
             {/* Expense Chart + Add Expense */}
             <Card style={{ animationDelay: '0.5s' }} className="animate-slide-up">
               <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardTitle className="text-lg font-bold text-primary">📊 สัดส่วนค่าใช้จ่าย</CardTitle>
+                <CardTitle className="text-lg font-bold text-primary flex items-center gap-2">
+                  <PieChartIcon className="w-5 h-5" />
+                  สัดส่วนค่าใช้จ่าย
+                </CardTitle>
                 <Button
                   onClick={() => setShowExpenseModal(true)}
                   size="sm"
@@ -537,61 +544,29 @@ const Dashboard = ({ onAuthError }) => {
                   />
                 </div>
                 <div className="flex gap-2 mt-2 flex-wrap">
-                  <button
-                    onClick={() => setSelectedYear('all')}
-                    className={cn(
-                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
-                      selectedYear === 'all'
-                        ? "bg-primary text-primary-foreground border-primary"
-                        : "border-border text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    ทุกชั้นปี
-                  </button>
-                  <button
-                    onClick={() => setSelectedYear('ปี1')}
-                    className={cn(
-                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
-                      selectedYear === 'ปี1'
-                        ? "bg-primary text-primary-foreground border-primary"
-                        : "border-border text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    ปี 1
-                  </button>
-                  <button
-                    onClick={() => setSelectedYear('ปี2')}
-                    className={cn(
-                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
-                      selectedYear === 'ปี2'
-                        ? "bg-primary text-primary-foreground border-primary"
-                        : "border-border text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    ปี 2
-                  </button>
-                  <button
-                    onClick={() => setSelectedYear('ปี3')}
-                    className={cn(
-                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
-                      selectedYear === 'ปี3'
-                        ? "bg-primary text-primary-foreground border-primary"
-                        : "border-border text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    ปี 3
-                  </button>
-                  <button
-                    onClick={() => setSelectedYear('ปี4')}
-                    className={cn(
-                      "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
-                      selectedYear === 'ปี4'
-                        ? "bg-primary text-primary-foreground border-primary"
-                        : "border-border text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    ปี 4
-                  </button>
+                  {[
+                    { key: 'all', label: 'ทุกชั้นปี' },
+                    { key: 'ปี1', label: 'ปี 1' },
+                    { key: 'ปี2', label: 'ปี 2' },
+                    { key: 'ปี3', label: 'ปี 3' },
+                    { key: 'ปี4', label: 'ปี 4' },
+                  ].map(({ key, label }) => {
+                    const count = key === 'all' ? data.students.length : data.students.filter(s => s.year === key).length
+                    return (
+                      <button
+                        key={key}
+                        onClick={() => setSelectedYear(key)}
+                        className={cn(
+                          "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
+                          selectedYear === key
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "border-border text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {label} ({count})
+                      </button>
+                    )
+                  })}
                 </div>
                 <div className="flex gap-2 mt-2">
                   <button
@@ -672,84 +647,77 @@ const Dashboard = ({ onAuthError }) => {
                 </div>
               </CardContent>
             </Card>
-          </div>
-        )}
 
-        {/* Summary Tab */}
-        {activeTab === 'summary' && (
-          <div className="space-y-6 pt-4 animate-slide-up">
-            <h2 className="text-2xl font-extrabold text-primary text-center">📋 สรุปข้อมูลทั้งหมด</h2>
-
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-lg">💰 สรุปยอด</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="p-4 rounded-lg bg-muted border border-border">
-                  <p className="text-sm text-muted-foreground">เงินในคลังสาขา (ยอดรวมสุทธิ)</p>
-                  <p className="text-2xl font-bold text-primary mt-1">
-                    {(data.starting_cash || 0).toLocaleString()} ฿
-                  </p>
-                </div>
-                <div className="p-4 rounded-lg bg-muted border border-border">
-                  <p className="text-sm text-muted-foreground">รายจ่ายทั้งหมด</p>
-                  <p className="text-2xl font-bold text-secondary mt-1">
-                    {(data.total_expense_summary || 0).toLocaleString()} ฿
-                  </p>
-                </div>
-                <div className="p-4 rounded-lg bg-muted border border-border">
-                  <p className="text-sm text-muted-foreground">เงินคงเหลือ (หลังหักค่าใช้จ่าย)</p>
-                  <p className="text-2xl font-bold mt-1" style={{ color: (data.net_cash_in_treasury || 0) >= 0 ? '#2dd4bf' : '#ff6b6b' }}>
-                    {(data.net_cash_in_treasury || 0).toLocaleString()} ฿
-                  </p>
-                </div>
-              </CardContent>
-            </Card>
-            
-            {/* Per Year Data */}
-            {data.per_year_data && Object.keys(data.per_year_data).map(year => (
-              <Card key={year}>
-                <CardHeader>
-                  <CardTitle className="text-lg">📊 {year}</CardTitle>
+            {/* Per-Year Breakdown (collapsible — keeps the page scannable with 4 years) */}
+            {data.per_year_data && Object.keys(data.per_year_data).length > 0 && (
+              <Card className="animate-slide-up" style={{ animationDelay: '0.7s' }}>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-lg font-bold text-primary flex items-center gap-2">
+                    <Users className="w-5 h-5" />
+                    สรุปรายปีการศึกษา
+                  </CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="p-3 rounded-lg bg-green-500/10 border border-green-500/30">
-                      <p className="text-xs text-muted-foreground">จ่ายแล้ว</p>
-                      <p className="text-xl font-bold text-green-400">{data.per_year_data[year].paid_count} คน</p>
-                    </div>
-                    <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30">
-                      <p className="text-xs text-muted-foreground">ค้างจ่าย</p>
-                      <p className="text-xl font-bold text-destructive">{data.per_year_data[year].pending_count} คน</p>
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-lg bg-primary/10 border border-primary/30">
-                    <p className="text-xs text-muted-foreground">เงินเก็บได้</p>
-                    <p className="text-xl font-bold text-primary">{(data.per_year_data[year].total_collected || 0).toLocaleString()} ฿</p>
-                  </div>
-                  {/* Monthly Data */}
-                  {data.per_year_data[year].monthly_data && Object.keys(data.per_year_data[year].monthly_data).length > 0 && (
-                    <div className="space-y-2">
-                      <p className="text-sm font-semibold text-muted-foreground">รายเดือน</p>
-                      {Object.entries(data.per_year_data[year].monthly_data).map(([month, amount]) => (
-                        <div key={month} className="flex items-center justify-between p-2 rounded-lg bg-secondary/5 border border-border">
-                          <span className="text-sm">{month}</span>
-                          <span className="text-sm font-bold text-secondary">{(amount || 0).toLocaleString()} ฿</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                <CardContent className="space-y-3">
+                  {Object.keys(data.per_year_data).map(year => {
+                    const isExpanded = !!expandedYears[year]
+                    const yearData = data.per_year_data[year]
+                    return (
+                      <div key={year} className="rounded-xl border border-border overflow-hidden">
+                        <button
+                          onClick={() => setExpandedYears(prev => ({ ...prev, [year]: !prev[year] }))}
+                          className="w-full flex items-center justify-between p-4 bg-secondary/5 hover:bg-secondary/10 transition-colors"
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className="font-bold text-primary">{year}</span>
+                            <span className="text-xs text-muted-foreground">
+                              เก็บได้ {(yearData.total_collected || 0).toLocaleString()} ฿
+                            </span>
+                          </div>
+                          <ChevronDown className={cn("w-4 h-4 text-muted-foreground transition-transform", isExpanded && "rotate-180")} />
+                        </button>
+                        {isExpanded && (
+                          <div className="p-4 space-y-4 border-t border-border">
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="p-3 rounded-lg bg-green-500/10 border border-green-500/30">
+                                <p className="text-xs text-muted-foreground">จ่ายแล้ว</p>
+                                <p className="text-xl font-bold text-green-400">{yearData.paid_count} คน</p>
+                              </div>
+                              <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30">
+                                <p className="text-xs text-muted-foreground">ค้างจ่าย</p>
+                                <p className="text-xl font-bold text-destructive">{yearData.pending_count} คน</p>
+                              </div>
+                            </div>
+                            {yearData.monthly_data && Object.keys(yearData.monthly_data).length > 0 && (
+                              <div className="space-y-2">
+                                <p className="text-sm font-semibold text-muted-foreground">รายเดือน</p>
+                                {Object.entries(yearData.monthly_data).map(([month, amount]) => (
+                                  <div key={month} className="flex items-center justify-between p-2 rounded-lg bg-secondary/5 border border-border">
+                                    <span className="text-sm">{month}</span>
+                                    <span className="text-sm font-bold text-secondary">{(amount || 0).toLocaleString()} ฿</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
                 </CardContent>
               </Card>
-            ))}
+            )}
 
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-lg">📊 รายละเอียดค่าใช้จ่าย</CardTitle>
+            {/* Expense History */}
+            <Card className="animate-slide-up" style={{ animationDelay: '0.8s' }}>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-lg font-bold text-primary flex items-center gap-2">
+                  <Receipt className="w-5 h-5" />
+                  ประวัติรายจ่ายทั้งหมด
+                </CardTitle>
               </CardHeader>
               <CardContent>
                 {data.expenses.length > 0 ? (
-                  <div className="space-y-3">
+                  <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
                     {data.expenses.map((item, idx) => (
                       <div
                         key={idx}
@@ -765,48 +733,6 @@ const Dashboard = ({ onAuthError }) => {
                   </div>
                 ) : (
                   <p className="text-center text-muted-foreground py-8">ไม่มีข้อมูลค่าใช้จ่าย</p>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-lg">⚠️ คนที่ยังค้างจ่าย</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {filteredStudents.filter(s => s.status === 'pending').length > 0 ? (
-                  <div className="space-y-3">
-                    {(showAllPending ? filteredStudents.filter(s => s.status === 'pending') : filteredStudents.filter(s => s.status === 'pending').slice(0, 5)).map((student, idx) => (
-                      <div
-                        key={idx}
-                        className="flex items-center justify-between p-3 rounded-lg bg-destructive/5 border border-destructive/30"
-                      >
-                        <span className="font-semibold">{student.name}</span>
-                        <Button
-                          onClick={() => handleNudge(student.name)}
-                          disabled={nudgingName === student.name}
-                          size="sm"
-                          variant="default"
-                        >
-                          {nudgingName === student.name ? '⏳ กำลังส่ง...' : '💬 แจ้งเตือน'}
-                        </Button>
-                      </div>
-                    ))}
-                    {filteredStudents.filter(s => s.status === 'pending').length > 5 && (
-                      <Button
-                        onClick={() => setShowAllPending(!showAllPending)}
-                        variant="ghost"
-                        className="w-full text-sm"
-                      >
-                        {showAllPending ? 'แสดงน้อยลง' : `แสดงทั้งหมด (${filteredStudents.filter(s => s.status === 'pending').length} คน)`}
-                      </Button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="text-center py-8">
-                    <p className="text-muted-foreground">ทุกคนจ่ายครบแล้ว!</p>
-                    <p className="text-3xl mt-2">🎉</p>
-                  </div>
                 )}
               </CardContent>
             </Card>

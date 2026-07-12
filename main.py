@@ -427,9 +427,13 @@ def fill_tab_fifo(worksheet, row_to_update, student_record, header_row, tab_name
     then return what's left over for the next tab plus a summary of what changed."""
     expected_config = dict(EXPECTED_AMOUNTS.get(tab_name, {}))
 
-    # For Year 3 and Year 4, analyze from actual sheet headers if config is empty
+    # For Year 3 and Year 4, analyze from actual sheet headers if config is empty.
+    # Stops one column short of the end: the last column is the student's own
+    # running-total column, not a payable month. Including it here (the original
+    # bug) let a large-enough payment FIFO past every month and overwrite that
+    # total cell with a raw number.
     if not expected_config and tab_name in ["ปี3", "ปี4"]:
-        for col_idx in range(3, len(header_row)):  # Start from column D (index 3)
+        for col_idx in range(3, len(header_row) - 1):  # Start from column D (index 3)
             expected_config[col_idx + 1] = 100  # +1 because header_row is 0-indexed but we use 1-indexed columns
 
     # Track cells written during this call so the debt summary below reflects
@@ -491,6 +495,18 @@ def fill_tab_fifo(worksheet, row_to_update, student_record, header_row, tab_name
         current_value = get_cell_value(col_idx)
         if current_value < max_expected:
             remaining_debt += (max_expected - current_value)
+
+    # Keep the student's own running-total column (the sheet's last column) in
+    # sync with what was actually just paid. Nothing else in this codebase ever
+    # writes to that column, so if a row has no live SUM formula of its own it
+    # silently drifts out of sync with the month columns the moment a payment
+    # lands here — recompute and correct it every time instead of trusting it.
+    total_col_idx = len(header_row)  # 1-indexed position of the sheet's last column
+    true_total = round(sum(get_cell_value(c) for c in expected_config.keys()), 2)
+    current_total_col_value = get_cell_value(total_col_idx)
+    if abs(current_total_col_value - true_total) > 0.009:
+        worksheet.update_cell(row_to_update, total_col_idx, true_total)
+        print(f"🔧 [{tab_name}] Corrected running total column ({total_col_idx}): {current_total_col_value:.0f} → {true_total:.0f}")
 
     return remaining_money, filled_details, remaining_debt
 
@@ -717,9 +733,8 @@ def get_realtime_data():
                 continue
             
             headers = [h.strip() for h in rows[0]]
-            summary_row_idx = 60  # Row 61 in Google Sheets is 0-indexed 60
-            summary_row = rows[summary_row_idx] if len(rows) > summary_row_idx else []
-            
+            summary_row_idx = 60  # Row 61 in Google Sheets is 0-indexed 60 — excluded from the student loop below
+
             # หาคอลัมน์ ยอดรวมรายบุคคล (คอลัมน์สุดท้ายของตาราง)
             total_col_idx = len(headers) - 1
             
@@ -730,22 +745,16 @@ def get_realtime_data():
                 for col in range(4, total_col_idx + 1):  # 1-indexed
                     expected_config[col] = 100
             
-            # ดึงเงินสุทธิที่เก็บได้ของชั้นปีนี้จากบรรทัดสุดท้ายโดยตรง
-            year_total_collected = clean_numeric(summary_row[total_col_idx]) if total_col_idx < len(summary_row) else 0.0
-            
+            # เงินเก็บได้รวม/รายเดือนคำนวณจากการรวมแถวนักศึกษาจริงด้านล่าง (ไม่ใช่จากแถว 61)
+            # แถว 61 พิสูจน์แล้วว่าเป็นตัวเลขคงที่ที่พิมพ์ไว้ ไม่ใช่สูตรที่คำนวณสดตามข้อมูลจริง
+            # จึงเสี่ยงค้างข้อมูลเก่าทันทีที่มีการจ่ายเงินใหม่เข้าแถวใดแถวหนึ่ง
             per_year_data[year_sheet_name] = {
-                "total_collected": year_total_collected,
+                "total_collected": 0.0,
                 "students_count": 0,
                 "paid_count": 0,
                 "pending_count": 0,
-                "monthly_data": {}
+                "monthly_data": {headers[col_idx]: 0.0 for col_idx in range(3, total_col_idx) if col_idx < len(headers)}
             }
-            
-            # อ่านยอดรวมรายเดือนจากบรรทัดสรุปผลท้ายตารางส่งไปให้แดชบอร์ดแสดงผล
-            for col_idx in range(3, total_col_idx):
-                if col_idx < len(headers) and col_idx < len(summary_row):
-                    m_name = headers[col_idx]
-                    per_year_data[year_sheet_name]["monthly_data"][m_name] = clean_numeric(summary_row[col_idx])
 
             year_active_students = 0
             year_paid_count = 0
@@ -785,7 +794,11 @@ def get_realtime_data():
                     
                     cell_val_str = str(row[col_idx]).strip()
                     cell_val = clean_numeric(cell_val_str)
-                    
+
+                    # รวมยอดรายเดือนจากค่าจริงในแถวนักศึกษาแต่ละคน (แทนแถวสรุปคงที่)
+                    if col_idx < len(headers):
+                        per_year_data[year_sheet_name]["monthly_data"][headers[col_idx]] += cell_val
+
                     # ถ้าไม่มีค่าที่คาดหวัง (คอลัมน์ไม่อยู่ใน config) ให้ข้าม
                     if month_expected == 0:
                         continue
@@ -805,7 +818,8 @@ def get_realtime_data():
                         total_shortage += (month_expected - cell_val)
                 
                 actual_total_paid = clean_numeric(row[total_col_idx]) if total_col_idx < len(row) else 0.0
-                
+                per_year_data[year_sheet_name]["total_collected"] += actual_total_paid
+
                 # ตัดสินสถานะภาพการค้างชำระกองกลาง
                 if not has_pending_month:
                     student_status = "paid"
@@ -829,7 +843,11 @@ def get_realtime_data():
             per_year_data[year_sheet_name]["students_count"] = year_active_students
             per_year_data[year_sheet_name]["paid_count"] = year_paid_count
             per_year_data[year_sheet_name]["pending_count"] = year_pending_count
-            
+            per_year_data[year_sheet_name]["total_collected"] = round(per_year_data[year_sheet_name]["total_collected"], 2)
+            per_year_data[year_sheet_name]["monthly_data"] = {
+                m: round(v, 2) for m, v in per_year_data[year_sheet_name]["monthly_data"].items()
+            }
+
         except Exception as sheet_err:
             print(f"เกิดข้อผิดพลาดในการคำนวณชีต {year_sheet_name}: {sheet_err}")
             
