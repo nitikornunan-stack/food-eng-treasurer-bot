@@ -1,12 +1,16 @@
 import os
 import re
 import json
+import time
+import hmac
+import hashlib
+import base64
 import threading
 from collections import deque
 from datetime import datetime
 import pytz
 from typing import Optional
-from fastapi import FastAPI, Request, HTTPException, Header
+from fastapi import FastAPI, Request, HTTPException, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator, ValidationError
 import gspread
@@ -37,11 +41,13 @@ load_dotenv()
 
 app = FastAPI(title="Food Engineering Treasurer Bot API")
 
-# CORS configuration for frontend (allow all origins for dev)
+# CORS configuration for frontend. No cookies are used (auth is a Bearer token in the
+# Authorization header), so allow_credentials stays False — that also lets allow_origins
+# stay a literal wildcard instead of Starlette silently reflecting every request Origin.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -57,6 +63,50 @@ LINE_CHANNEL_SECRET = os.getenv('LINE_CHANNEL_SECRET')
 
 line_config = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
+
+# ==========================
+# 1b. Dashboard Auth (shared password)
+# ==========================
+# The dashboard/API previously had zero auth — anyone with the URL could view every
+# student's payment data or write fake expenses/starting-cash straight to the sheet.
+# This adds a single shared password (set by the treasurer) gating every dashboard
+# endpoint. Sessions are stateless HMAC-signed tokens (not stored server-side), so
+# logins survive Render restarts/redeploys instead of being invalidated every time.
+DASHBOARD_PASSWORD = os.getenv('DASHBOARD_PASSWORD')
+SESSION_SECRET = os.getenv('SESSION_SECRET') or LINE_CHANNEL_SECRET or 'dev-only-insecure-secret'
+SESSION_TTL_SECONDS = 7 * 24 * 60 * 60  # 7 days
+
+def create_session_token() -> str:
+    expires_at = int(time.time()) + SESSION_TTL_SECONDS
+    payload = str(expires_at).encode()
+    signature = hmac.new(SESSION_SECRET.encode(), payload, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(payload).decode() + "." + base64.urlsafe_b64encode(signature).decode()
+
+def verify_session_token(token: str) -> bool:
+    try:
+        payload_b64, sig_b64 = token.split(".", 1)
+        payload = base64.urlsafe_b64decode(payload_b64.encode())
+        signature = base64.urlsafe_b64decode(sig_b64.encode())
+    except (ValueError, Exception):
+        return False
+    expected_signature = hmac.new(SESSION_SECRET.encode(), payload, hashlib.sha256).digest()
+    if not hmac.compare_digest(signature, expected_signature):
+        return False
+    try:
+        expires_at = int(payload.decode())
+    except ValueError:
+        return False
+    return time.time() < expires_at
+
+async def require_dashboard_auth(authorization: str = Header(None)):
+    if not DASHBOARD_PASSWORD:
+        # No password configured — fail closed rather than silently leaving the API open.
+        raise HTTPException(status_code=503, detail="Dashboard auth is not configured (DASHBOARD_PASSWORD missing)")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="กรุณาเข้าสู่ระบบก่อนใช้งาน")
+    token = authorization[len("Bearer "):]
+    if not verify_session_token(token):
+        raise HTTPException(status_code=401, detail="เซสชันหมดอายุหรือไม่ถูกต้อง กรุณาเข้าสู่ระบบใหม่")
 
 TAB_MAPPING = {
     "year1": "ปี1",
@@ -247,6 +297,9 @@ class AIChatRequest(BaseModel):
 
 class StartingCashRequest(BaseModel):
     amount: float
+
+class LoginRequest(BaseModel):
+    password: str
 
 # ==========================
 # 3. Core Functions
@@ -513,6 +566,14 @@ def update_individual_income(sender_name: str, month: str, amount: float) -> str
 @app.get("/")
 async def root():
     return {"message": "Food Engineering Treasurer Bot API", "status": "online"}
+
+@app.post("/api/auth/login")
+async def login(request: LoginRequest):
+    if not DASHBOARD_PASSWORD:
+        raise HTTPException(status_code=503, detail="Dashboard auth is not configured (DASHBOARD_PASSWORD missing)")
+    if not hmac.compare_digest(request.password, DASHBOARD_PASSWORD):
+        raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง")
+    return {"token": create_session_token()}
 
 @app.post("/webhook")
 async def line_webhook(request: Request, x_line_signature: str = Header(None)):
@@ -788,7 +849,7 @@ def get_realtime_data():
     }
 
 @app.get("/api/dashboard/summary")
-async def get_dashboard_summary():
+async def get_dashboard_summary(_auth=Depends(require_dashboard_auth)):
     try:
         return get_realtime_data()
         
@@ -798,7 +859,7 @@ async def get_dashboard_summary():
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/expenses/add")
-async def add_expense(expense: ExpenseEntry):
+async def add_expense(expense: ExpenseEntry, _auth=Depends(require_dashboard_auth)):
     try:
         expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
         all_values = expense_sheet.get_all_values()
@@ -833,7 +894,7 @@ async def add_expense(expense: ExpenseEntry):
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
 
 @app.post("/api/line/nudge")
-async def nudge_student(request: NudgeStudentRequest):
+async def nudge_student(request: NudgeStudentRequest, _auth=Depends(require_dashboard_auth)):
     try:
         # Get LINE Messaging API client
         with ApiClient(line_config) as api_client:
@@ -854,7 +915,7 @@ async def nudge_student(request: NudgeStudentRequest):
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
 
 @app.post("/api/starting-cash/set")
-async def set_starting_cash(request: StartingCashRequest):
+async def set_starting_cash(request: StartingCashRequest, _auth=Depends(require_dashboard_auth)):
     try:
         expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
         all_values = expense_sheet.get_all_values()
@@ -898,7 +959,7 @@ async def set_starting_cash(request: StartingCashRequest):
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
 
 @app.post("/api/ai/chat")
-async def ai_chat(request: AIChatRequest):
+async def ai_chat(request: AIChatRequest, _auth=Depends(require_dashboard_auth)):
     try:
         # First, get real-time data from our helper function!
         data = get_realtime_data()

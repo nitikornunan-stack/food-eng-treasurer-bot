@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts'
 import { RefreshCw, Plus, MessageSquare, Users, DollarSign, TrendingDown, TrendingUp, Wallet, Menu } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -7,10 +7,11 @@ import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
+import { apiFetch, AuthError } from '@/lib/api'
 
 const COLORS = ['#ff8c00', '#2dd4bf', '#00bcd4', '#ff6384', '#ffce56', '#8dd3c7', '#ffffb3', '#bebada']
 
-const Dashboard = () => {
+const Dashboard = ({ onAuthError }) => {
   const [activeTab, setActiveTab] = useState('dashboard')
   const [data, setData] = useState({
     total_collected_items: '0 / 0',
@@ -45,16 +46,37 @@ const Dashboard = () => {
   const [vaultInput, setVaultInput] = useState('')
   const [vaultLoading, setVaultLoading] = useState(false)
 
+  // Nudge loading state (disables the button for the in-flight student only)
+  const [nudgingName, setNudgingName] = useState(null)
+
+  // Add-expense submit state (disables the modal's submit button while in flight)
+  const [addExpenseLoading, setAddExpenseLoading] = useState(false)
+
   // Calculate paid and pending counts from students array
   const paidCount = data.students.filter(s => s.status === 'paid').length
   const pendingCount = data.students.filter(s => s.status === 'pending').length
 
+  // Guards fetchData against overlapping requests: a manual refresh, the mount
+  // effect, and the 30s auto-refresh interval could otherwise all fire fetches
+  // whose responses land out of order and clobber state with stale data. Each
+  // call cancels whatever request came before it and only its own controller
+  // (checked by identity) is allowed to update state — a plain boolean "in
+  // flight" flag isn't enough here because abort() rejects asynchronously, so
+  // a fast mount->unmount->remount (e.g. React 18 StrictMode in dev) can see
+  // a stale flag and skip starting a new request entirely.
+  const fetchAbortRef = useRef(null)
+
   const fetchData = async () => {
+    fetchAbortRef.current?.abort()
+    const controller = new AbortController()
+    fetchAbortRef.current = controller
+
     setRefreshing(true)
     setAddExpenseError(null)
     try {
-      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/dashboard/summary')
+      const response = await apiFetch('/api/dashboard/summary', { signal: controller.signal })
       const resData = await response.json()
+      if (fetchAbortRef.current !== controller) return // superseded by a newer request
       console.log('🔍 Dashboard data received:', resData)
       setData({
         total_collected_items: resData.total_collected_items || '0 / 0',
@@ -71,11 +93,18 @@ const Dashboard = () => {
       setVaultInput((resData.starting_cash || 0).toString())
       setLastUpdated(new Date()) // New: update last updated time
     } catch (err) {
+      if (err.name === 'AbortError') return
+      if (err instanceof AuthError) {
+        onAuthError?.()
+        return
+      }
       console.error('❌ Error fetching dashboard data:', err)
       setAddExpenseError('ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้')
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (fetchAbortRef.current === controller) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }
 
@@ -90,15 +119,28 @@ const Dashboard = () => {
     return () => clearInterval(interval);
   }, [autoRefresh]);
 
+  // Cancel any in-flight request on unmount so it can't try to update state afterwards.
+  useEffect(() => {
+    return () => fetchAbortRef.current?.abort()
+  }, [])
+
   // Handle vault update with backend sync
   const handleUpdateVault = async (e) => {
     e.preventDefault()
+    const parsedAmount = parseFloat(vaultInput)
+    if (Number.isNaN(parsedAmount) || parsedAmount < 0) {
+      alert('กรุณากรอกจำนวนเงินที่ถูกต้อง (ตัวเลขไม่ติดลบ)')
+      return
+    }
+    if (!window.confirm(`ยืนยันตั้งเงินเริ่มต้นในคลังเป็น ${parsedAmount.toLocaleString()} ฿ ใช่หรือไม่?`)) {
+      return
+    }
     setVaultLoading(true)
     try {
-      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/starting-cash/set', {
+      const response = await apiFetch('/api/starting-cash/set', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount: parseFloat(vaultInput) || 0 })
+        body: JSON.stringify({ amount: parsedAmount })
       })
       if (response.ok) {
         setIsEditingVault(false)
@@ -108,6 +150,10 @@ const Dashboard = () => {
         alert(errData.detail || 'ไม่สามารถอัปเดตเงินเริ่มต้นได้')
       }
     } catch (err) {
+      if (err instanceof AuthError) {
+        onAuthError?.()
+        return
+      }
       console.error('❌ Error updating vault:', err)
       alert('ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้')
     } finally {
@@ -119,14 +165,21 @@ const Dashboard = () => {
     e.preventDefault()
     setAddExpenseError(null)
 
+    const parsedAmount = parseFloat(expenseForm.amount)
+    if (Number.isNaN(parsedAmount) || parsedAmount < 0) {
+      setAddExpenseError('กรุณากรอกจำนวนเงินที่ถูกต้อง (ตัวเลขไม่ติดลบ)')
+      return
+    }
+
+    setAddExpenseLoading(true)
     try {
-      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/expenses/add', {
+      const response = await apiFetch('/api/expenses/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           description: expenseForm.description,
           category: expenseForm.category,
-          amount: parseFloat(expenseForm.amount)
+          amount: parsedAmount
         })
       })
       if (response.ok) {
@@ -138,14 +191,21 @@ const Dashboard = () => {
         setAddExpenseError(errData.detail || 'ไม่สามารถเพิ่มรายการจ่ายได้')
       }
     } catch (err) {
+      if (err instanceof AuthError) {
+        onAuthError?.()
+        return
+      }
       console.error('❌ Error adding expense:', err)
       setAddExpenseError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้')
+    } finally {
+      setAddExpenseLoading(false)
     }
   }
 
   const handleNudge = async (studentName) => {
+    setNudgingName(studentName)
     try {
-      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/line/nudge', {
+      const response = await apiFetch('/api/line/nudge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ student_name: studentName })
@@ -153,8 +213,14 @@ const Dashboard = () => {
       const result = await response.json()
       alert(result.message)
     } catch (err) {
+      if (err instanceof AuthError) {
+        onAuthError?.()
+        return
+      }
       console.error('❌ Error nudging:', err)
       alert('ไม่สามารถส่งข้อความแจ้งเตือนได้')
+    } finally {
+      setNudgingName(null)
     }
   }
 
@@ -166,7 +232,7 @@ const Dashboard = () => {
     setAiInput('')
 
     try {
-      const response = await fetch('https://food-eng-treasurer-bot.onrender.com/api/ai/chat', {
+      const response = await apiFetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: aiInput })
@@ -174,6 +240,10 @@ const Dashboard = () => {
       const result = await response.json()
       setAiMessages(prev => [...prev, { role: 'assistant', content: result.response }])
     } catch (err) {
+      if (err instanceof AuthError) {
+        onAuthError?.()
+        return
+      }
       console.error('❌ AI Chat error:', err)
       setAiMessages(prev => [...prev, { role: 'assistant', content: 'ขออภัย มีปัญหาในการเชื่อมต่อ AI' }])
     } finally {
@@ -182,7 +252,7 @@ const Dashboard = () => {
   }
 
   const filteredStudents = data.students.filter(student => {
-    const matchesSearch = student.name.toLowerCase().includes(searchTerm.toLowerCase())
+    const matchesSearch = (student.name || '').toLowerCase().includes(searchTerm.toLowerCase())
     const matchesYear = selectedYear === 'all' || student.year === selectedYear
     const matchesStatus = studentTab === 'all' || student.status === studentTab
     return matchesSearch && matchesYear && matchesStatus
@@ -424,7 +494,7 @@ const Dashboard = () => {
                           outerRadius={80}
                           paddingAngle={5}
                           dataKey="value"
-                          label={({ name, value }) => `${name}: ${value.toLocaleString()}฿`}
+                          label={({ name, value }) => `${name}: ${(value || 0).toLocaleString()}฿`}
                           labelLine={false}
                         >
                           {data.expense_chart_data.map((entry, index) => (
@@ -438,7 +508,7 @@ const Dashboard = () => {
                             borderRadius: '10px'
                           }}
                           itemStyle={{ color: '#fff' }}
-                          formatter={(value) => [`${value.toLocaleString()} ฿`, 'จำนวนเงิน']}
+                          formatter={(value) => [`${(value || 0).toLocaleString()} ฿`, 'จำนวนเงิน']}
                         />
                         <Legend verticalAlign="bottom" height={36} iconType="circle" wrapperStyle={{ fontSize: '12px' }} />
                       </PieChart>
@@ -583,11 +653,12 @@ const Dashboard = () => {
                         {student.status === 'pending' && (
                           <Button
                             onClick={() => handleNudge(student.name)}
+                            disabled={nudgingName === student.name}
                             size="sm"
                             variant="default"
                             className="text-xs"
                           >
-                            💬 แจ้งเตือน
+                            {nudgingName === student.name ? '⏳ กำลังส่ง...' : '💬 แจ้งเตือน'}
                           </Button>
                         )}
                       </div>
@@ -654,7 +725,7 @@ const Dashboard = () => {
                   </div>
                   <div className="p-3 rounded-lg bg-primary/10 border border-primary/30">
                     <p className="text-xs text-muted-foreground">เงินเก็บได้</p>
-                    <p className="text-xl font-bold text-primary">{data.per_year_data[year].total_collected.toLocaleString()} ฿</p>
+                    <p className="text-xl font-bold text-primary">{(data.per_year_data[year].total_collected || 0).toLocaleString()} ฿</p>
                   </div>
                   {/* Monthly Data */}
                   {data.per_year_data[year].monthly_data && Object.keys(data.per_year_data[year].monthly_data).length > 0 && (
@@ -663,7 +734,7 @@ const Dashboard = () => {
                       {Object.entries(data.per_year_data[year].monthly_data).map(([month, amount]) => (
                         <div key={month} className="flex items-center justify-between p-2 rounded-lg bg-secondary/5 border border-border">
                           <span className="text-sm">{month}</span>
-                          <span className="text-sm font-bold text-secondary">{amount.toLocaleString()} ฿</span>
+                          <span className="text-sm font-bold text-secondary">{(amount || 0).toLocaleString()} ฿</span>
                         </div>
                       ))}
                     </div>
@@ -688,7 +759,7 @@ const Dashboard = () => {
                           <p className="font-medium">{item.description}</p>
                           <p className="text-xs text-muted-foreground">{item.category} {item.date ? `• ${item.date}` : ''}</p>
                         </div>
-                        <span className="font-bold text-secondary">{item.amount.toLocaleString()} ฿</span>
+                        <span className="font-bold text-secondary">{(item.amount || 0).toLocaleString()} ฿</span>
                       </div>
                     ))}
                   </div>
@@ -713,10 +784,11 @@ const Dashboard = () => {
                         <span className="font-semibold">{student.name}</span>
                         <Button
                           onClick={() => handleNudge(student.name)}
+                          disabled={nudgingName === student.name}
                           size="sm"
                           variant="default"
                         >
-                          💬 แจ้งเตือน
+                          {nudgingName === student.name ? '⏳ กำลังส่ง...' : '💬 แจ้งเตือน'}
                         </Button>
                       </div>
                     ))}
@@ -833,6 +905,7 @@ const Dashboard = () => {
               <Input
                 type="number"
                 step="0.01"
+                min="0"
                 required
                 value={expenseForm.amount}
                 onChange={(e) => setExpenseForm({ ...expenseForm, amount: e.target.value })}
@@ -848,8 +921,8 @@ const Dashboard = () => {
               >
                 ยกเลิก
               </Button>
-              <Button type="submit" className="flex-1 bg-secondary hover:bg-secondary/90">
-                บันทึก
+              <Button type="submit" className="flex-1 bg-secondary hover:bg-secondary/90" disabled={addExpenseLoading}>
+                {addExpenseLoading ? 'กำลังบันทึก...' : 'บันทึก'}
               </Button>
             </div>
           </form>
