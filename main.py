@@ -268,14 +268,16 @@ def analyze_slip_with_gemini(image_bytes: bytes) -> SlipResult:
     data = json.loads(response.text.strip())
     return SlipResult(**data)
 
-def find_student_across_tabs(sender_name: str):
-    """Search every year tab (ปี1-ปี4) for a student matching sender_name, instead of
-    assuming a fixed tab. A slip carries no "which year" field, so guessing one tab
-    risked crediting a same-named student in the wrong sheet entirely.
-    Returns (tab_name, worksheet, row_to_update, student_record, header_row) for a
-    single unambiguous match, or raises LookupError describing why it couldn't."""
+def find_student_in_all_tabs(sender_name: str):
+    """Locate this student's row in every ปี tab where they appear. ปี1-ปี4 track the
+    SAME cohort's dues across different academic years (not four different groups of
+    students), so a student is expected to show up in more than one tab — that is not
+    ambiguity. Ambiguity is only real when *one* tab contains more than one row
+    matching the name (two different classmates with similar names).
+    Returns a list of (tab_name, worksheet, row_to_update, student_record, header_row)
+    in STUDENT_TABS order (ปี1 -> ปี2 -> ปี3 -> ปี4), or raises LookupError."""
     clean_target_name = clean_person_name(sender_name)
-    candidates = []  # (tab_name, worksheet, row_idx, record, header_row)
+    found = []
 
     for tab_name in STUDENT_TABS:
         try:
@@ -288,6 +290,7 @@ def find_student_across_tabs(sender_name: str):
             continue
         header_row = records[0]
 
+        tab_matches = []
         for idx, row in enumerate(records):
             if idx < 1 or len(row) < 2:
                 continue
@@ -298,25 +301,100 @@ def find_student_across_tabs(sender_name: str):
 
             db_name = clean_person_name(row[1])
             if names_match(clean_target_name, db_name):
-                candidates.append((tab_name, worksheet, idx + 1, row, header_row))
+                tab_matches.append((idx + 1, row))
 
-    if len(candidates) == 0:
+        if len(tab_matches) > 1:
+            raise LookupError(
+                f"⚠️ พบชื่อ '{sender_name}' ตรงกันมากกว่า 1 แถวในชีต {tab_name} "
+                f"กรุณาให้เหรัญญิกตรวจสอบและบันทึกยอดด้วยตนเองเพื่อป้องกันการลงผิดคน"
+            )
+        if len(tab_matches) == 1:
+            row_idx, row = tab_matches[0]
+            found.append((tab_name, worksheet, row_idx, row, header_row))
+
+    if not found:
         raise LookupError(
             f"❓ ไม่พบชื่อ '{sender_name}' ในชีตปี1-ปี4 กรุณาตรวจสอบชื่อในสลิป หรือแจ้งเหรัญญิกให้เพิ่มชื่อในระบบ"
         )
 
-    if len(candidates) > 1:
-        locations = ", ".join(f"{tab}(แถว {row_idx})" for tab, _, row_idx, _, _ in candidates)
-        raise LookupError(
-            f"⚠️ พบชื่อ '{sender_name}' ตรงกันมากกว่า 1 ตำแหน่ง ({locations}) "
-            f"กรุณาให้เหรัญญิกตรวจสอบและบันทึกยอดด้วยตนเองเพื่อป้องกันการลงผิดคน"
-        )
+    return found
 
-    return candidates[0]
+def fill_tab_fifo(worksheet, row_to_update, student_record, header_row, tab_name, month, remaining_money):
+    """Apply as much of remaining_money as needed to clear this tab's outstanding
+    columns (FIFO, oldest column first, with the slip's stated month prioritized),
+    then return what's left over for the next tab plus a summary of what changed."""
+    expected_config = dict(EXPECTED_AMOUNTS.get(tab_name, {}))
+
+    # For Year 3 and Year 4, analyze from actual sheet headers if config is empty
+    if not expected_config and tab_name in ["ปี3", "ปี4"]:
+        for col_idx in range(3, len(header_row)):  # Start from column D (index 3)
+            expected_config[col_idx + 1] = 100  # +1 because header_row is 0-indexed but we use 1-indexed columns
+
+    # Track cells written during this call so the debt summary below reflects
+    # payments just made instead of the stale pre-write snapshot.
+    updated_cells = {}
+
+    def get_cell_value(col_idx):
+        if col_idx in updated_cells:
+            return updated_cells[col_idx]
+        current_value_str = student_record[col_idx - 1].strip() if col_idx <= len(student_record) else ""
+        if current_value_str:
+            cleaned_str = current_value_str.replace(',', '').replace('$', '').replace('฿', '').strip()
+            if cleaned_str.replace('.', '', 1).lstrip('-').isdigit():
+                return float(cleaned_str)
+        return 0.0
+
+    sorted_columns = sorted(expected_config.keys())
+    target_col = find_column_for_month(header_row, expected_config, month)
+    if target_col is not None and target_col in sorted_columns:
+        sorted_columns.remove(target_col)
+        sorted_columns.insert(0, target_col)
+
+    print(f"🔍 [{tab_name}] Processing columns in order: {sorted_columns} (month match: {target_col})")
+
+    filled_details = []
+    for col_idx in sorted_columns:
+        if remaining_money <= 0:
+            break
+
+        # Skip column 3 (status column) - NEVER touch it!
+        if col_idx == 3:
+            continue
+
+        max_expected = expected_config.get(col_idx, 100)
+        current_value = get_cell_value(col_idx)
+
+        if current_value < max_expected:
+            needed = round(max_expected - current_value, 2)
+            pay = round(min(remaining_money, needed), 2)
+            new_val = round(current_value + pay, 2)
+
+            worksheet.update_cell(row_to_update, col_idx, new_val)
+            updated_cells[col_idx] = new_val
+            remaining_money = round(remaining_money - pay, 2)
+
+            month_name = MONTH_NAMES.get(col_idx, f"คอลัมน์ {col_idx}")
+            status = "ครบแล้ว" if new_val >= max_expected else f"คงเหลืออีก {max_expected - new_val:.0f}"
+            filled_details.append(f"• [{tab_name}] {month_name} (คอลัมน์ {col_idx}): เติม {pay:.0f}฿ ({new_val:.0f}/{max_expected}฿ - {status})")
+
+            print(f"💸 [{tab_name}] Updated column {col_idx}: {current_value:.0f} → {new_val:.0f} (paid {pay:.0f}฿)")
+        else:
+            print(f"  ✓ [{tab_name}] Column {col_idx} already full ({current_value:.0f}/{max_expected}฿)")
+
+    remaining_debt = 0.0
+    for col_idx in sorted_columns:
+        if col_idx == 3:
+            continue
+        max_expected = expected_config.get(col_idx, 100)
+        current_value = get_cell_value(col_idx)
+        if current_value < max_expected:
+            remaining_debt += (max_expected - current_value)
+
+    return remaining_money, filled_details, remaining_debt
 
 def update_individual_income(sender_name: str, month: str, amount: float) -> str:
     try:
-        tab_name, worksheet, row_to_update, student_record, header_row = find_student_across_tabs(sender_name)
+        tab_matches = find_student_in_all_tabs(sender_name)
     except LookupError as e:
         return str(e)
     except Exception as e:
@@ -324,98 +402,39 @@ def update_individual_income(sender_name: str, month: str, amount: float) -> str
         return f"❌ เกิดข้อผิดพลาดขณะค้นหาชื่อ: {str(e)}"
 
     try:
-        # 🌟 Get expected amounts configuration for this tab
-        expected_config = dict(EXPECTED_AMOUNTS.get(tab_name, {}))
-
-        # For Year 3 and Year 4, analyze from actual sheet headers if config is empty
-        if not expected_config and tab_name in ["ปี3", "ปี4"]:
-            for col_idx in range(3, len(header_row)):  # Start from column D (index 3)
-                expected_config[col_idx + 1] = 100  # +1 because header_row is 0-indexed but we use 1-indexed columns
-
-        print(f"🔍 Expected config for {tab_name}: {expected_config}")
-
-        # Track cells written during this call so the end-of-call debt summary
-        # reflects payments just made instead of the stale pre-write snapshot.
-        updated_cells = {}
-
-        def get_cell_value(col_idx):
-            if col_idx in updated_cells:
-                return updated_cells[col_idx]
-            current_value_str = student_record[col_idx - 1].strip() if col_idx <= len(student_record) else ""
-            if current_value_str:
-                cleaned_str = current_value_str.replace(',', '').replace('$', '').replace('฿', '').strip()
-                if cleaned_str.replace('.', '', 1).lstrip('-').isdigit():
-                    return float(cleaned_str)
-            return 0.0
-
-        # 🌟 Smart FIFO Debt Clearance Logic, prioritizing the month the slip is actually for
-        sorted_columns = sorted(expected_config.keys())
-        target_col = find_column_for_month(header_row, expected_config, month)
-        if target_col is not None and target_col in sorted_columns:
-            sorted_columns.remove(target_col)
-            sorted_columns.insert(0, target_col)
-
+        # 🌟 Smart FIFO Debt Clearance across academic years: clear the oldest year's
+        # outstanding dues first (ปี1 -> ปี2 -> ปี3 -> ปี4), carrying any leftover
+        # amount forward, the same way payments FIFO across months within one year.
         remaining_money = round(amount, 2)
-        filled_details = []
+        all_filled_details = []
+        total_remaining_debt = 0.0
 
-        print(f"🔍 Processing columns in order: {sorted_columns} (month match: {target_col})")
-        print(f"🔍 Remaining money to distribute: {remaining_money} ฿")
+        print(f"🔍 Remaining money to distribute across {[t[0] for t in tab_matches]}: {remaining_money} ฿")
 
-        for col_idx in sorted_columns:
-            if remaining_money <= 0:
-                break
+        for tab_name, worksheet, row_to_update, student_record, header_row in tab_matches:
+            remaining_money, filled_details, remaining_debt = fill_tab_fifo(
+                worksheet, row_to_update, student_record, header_row, tab_name, month, remaining_money
+            )
+            all_filled_details.extend(filled_details)
+            total_remaining_debt += remaining_debt
 
-            # Skip column 3 (status column) - NEVER touch it!
-            if col_idx == 3:
-                continue
-
-            max_expected = expected_config.get(col_idx, 100)
-            current_value = get_cell_value(col_idx)
-
-            if current_value < max_expected:
-                needed = round(max_expected - current_value, 2)
-                pay = round(min(remaining_money, needed), 2)
-                new_val = round(current_value + pay, 2)
-
-                worksheet.update_cell(row_to_update, col_idx, new_val)
-                updated_cells[col_idx] = new_val
-                remaining_money = round(remaining_money - pay, 2)
-
-                month_name = MONTH_NAMES.get(col_idx, f"คอลัมน์ {col_idx}")
-                status = "ครบแล้ว" if new_val >= max_expected else f"คงเหลืออีก {max_expected - new_val:.0f}"
-                filled_details.append(f"• {month_name} (คอลัมน์ {col_idx}): เติม {pay:.0f}฿ ({new_val:.0f}/{max_expected}฿ - {status})")
-
-                print(f"💸 Updated column {col_idx}: {current_value:.0f} → {new_val:.0f} (paid {pay:.0f}฿)")
-            else:
-                print(f"  ✓ Column {col_idx} already full ({current_value:.0f}/{max_expected}฿)")
-
-        # Calculate total remaining debt after payment (using post-write values)
-        remaining_debt_after = 0.0
-        for col_idx in sorted_columns:
-            if col_idx == 3:
-                continue
-            max_expected = expected_config.get(col_idx, 100)
-            current_value = get_cell_value(col_idx)
-            if current_value < max_expected:
-                remaining_debt_after += (max_expected - current_value)
-
-        if not filled_details:
-            return f"✅ {sender_name} ({tab_name}) จ่ายครบทุกช่องแล้ว! ยอดค้างทั้งหมด: 0 ฿ 🎉"
+        if not all_filled_details:
+            return f"✅ {sender_name} จ่ายครบทุกปีการศึกษาแล้ว! ยอดค้างทั้งหมด: 0 ฿ 🎉"
 
         response_lines = [
-            f"✅ บันทึกยอดของ {sender_name} ({tab_name}) สำเร็จ!",
+            f"✅ บันทึกยอดของ {sender_name} สำเร็จ!",
             ""
         ]
-        response_lines.extend(filled_details)
+        response_lines.extend(all_filled_details)
         response_lines.append("")
 
         if remaining_money > 0:
             response_lines.append(f"💰 เงินเกิน: {remaining_money:.0f} ฿ (ถูกเก็บเป็นเงินทอน)")
 
-        if remaining_debt_after == 0:
-            response_lines.append("🎉 ยอดค้างทั้งหมดของปีนี้: เคลียร์ครบแล้ว!")
+        if total_remaining_debt == 0:
+            response_lines.append("🎉 ยอดค้างทั้งหมดทุกปีการศึกษา: เคลียร์ครบแล้ว!")
         else:
-            response_lines.append(f"📊 ยอดค้างทั้งหมดของปีนี้: {remaining_debt_after:.0f} ฿")
+            response_lines.append(f"📊 ยอดค้างทั้งหมดทุกปีการศึกษา: {total_remaining_debt:.0f} ฿")
 
         return "\n".join(response_lines)
 
