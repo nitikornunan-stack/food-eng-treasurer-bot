@@ -185,6 +185,10 @@ def names_match(clean_target_name: str, db_name: str) -> bool:
         return True
     return clean_target_name in db_name or db_name in clean_target_name
 
+def first_name_token(name: str) -> str:
+    parts = name.split()
+    return parts[0] if parts else ""
+
 def find_column_for_month(header_row, expected_config, month_str: str):
     """Best-effort match of the slip's Thai month text to a sheet column, so a
     payment is applied to the month it's actually for before falling back to FIFO."""
@@ -268,17 +272,10 @@ def analyze_slip_with_gemini(image_bytes: bytes) -> SlipResult:
     data = json.loads(response.text.strip())
     return SlipResult(**data)
 
-def find_student_in_all_tabs(sender_name: str):
-    """Locate this student's row in every ปี tab where they appear. ปี1-ปี4 track the
-    SAME cohort's dues across different academic years (not four different groups of
-    students), so a student is expected to show up in more than one tab — that is not
-    ambiguity. Ambiguity is only real when *one* tab contains more than one row
-    matching the name (two different classmates with similar names).
-    Returns a list of (tab_name, worksheet, row_to_update, student_record, header_row)
-    in STUDENT_TABS order (ปี1 -> ปี2 -> ปี3 -> ปี4), or raises LookupError."""
-    clean_target_name = clean_person_name(sender_name)
-    found = []
-
+def _scan_all_tabs_for_name(clean_target_name: str, match_fn):
+    """Shared scan over every ปี tab, collecting (tab_name, worksheet, row_idx, row,
+    header_row, db_name) for rows where match_fn(db_name) is True."""
+    results = []
     for tab_name in STUDENT_TABS:
         try:
             worksheet = sheet.worksheet(tab_name)
@@ -290,7 +287,6 @@ def find_student_in_all_tabs(sender_name: str):
             continue
         header_row = records[0]
 
-        tab_matches = []
         for idx, row in enumerate(records):
             if idx < 1 or len(row) < 2:
                 continue
@@ -300,24 +296,77 @@ def find_student_in_all_tabs(sender_name: str):
                 continue
 
             db_name = clean_person_name(row[1])
-            if names_match(clean_target_name, db_name):
-                tab_matches.append((idx + 1, row))
+            if match_fn(db_name):
+                results.append((tab_name, worksheet, idx + 1, row, header_row, db_name))
+    return results
 
-        if len(tab_matches) > 1:
+def find_student_in_all_tabs(sender_name: str):
+    """Locate this student's row in every ปี tab where they appear. ปี1-ปี4 track the
+    SAME cohort's dues across different academic years (not four different groups of
+    students), so a student is expected to show up in more than one tab — that is not
+    ambiguity. Ambiguity is only real when *one* tab contains more than one row
+    matching the name (two different classmates with similar names).
+
+    Returns (rows, matched_full_name) where rows is a list of
+    (tab_name, worksheet, row_to_update, student_record, header_row) in STUDENT_TABS
+    order, and matched_full_name is None for a normal exact/substring match, or the
+    resolved roster name when matched via the first-name-only fallback below (so the
+    caller can flag it for manual double-checking). Raises LookupError if it can't
+    safely resolve a single student."""
+    clean_target_name = clean_person_name(sender_name)
+
+    all_matches = _scan_all_tabs_for_name(
+        clean_target_name, lambda db_name: names_match(clean_target_name, db_name)
+    )
+
+    # Group by tab to catch genuine within-tab ambiguity (two different classmates
+    # both matching in the same tab), then flatten back out.
+    by_tab = {}
+    for tab_name, worksheet, row_idx, row, header_row, db_name in all_matches:
+        by_tab.setdefault(tab_name, []).append((worksheet, row_idx, row, header_row, db_name))
+
+    for tab_name, rows in by_tab.items():
+        if len(rows) > 1:
             raise LookupError(
                 f"⚠️ พบชื่อ '{sender_name}' ตรงกันมากกว่า 1 แถวในชีต {tab_name} "
                 f"กรุณาให้เหรัญญิกตรวจสอบและบันทึกยอดด้วยตนเองเพื่อป้องกันการลงผิดคน"
             )
-        if len(tab_matches) == 1:
-            row_idx, row = tab_matches[0]
-            found.append((tab_name, worksheet, row_idx, row, header_row))
 
-    if not found:
-        raise LookupError(
-            f"❓ ไม่พบชื่อ '{sender_name}' ในชีตปี1-ปี4 กรุณาตรวจสอบชื่อในสลิป หรือแจ้งเหรัญญิกให้เพิ่มชื่อในระบบ"
+    if all_matches:
+        found = [(tab_name, worksheet, row_idx, row, header_row) for tab_name, worksheet, row_idx, row, header_row, _ in all_matches]
+        return found, None
+
+    # Fallback: Thai banking apps commonly mask part of the payer's surname with
+    # asterisks in the slip image itself, so Gemini only ever sees a fragment of it —
+    # an exact/substring match on the full name can legitimately fail for a real,
+    # registered student. Retry on first-name only, but only trust it when it
+    # resolves to exactly one student across the whole roster; otherwise this would
+    # reintroduce the same misattribution risk the loose matching removed earlier.
+    target_first = first_name_token(clean_target_name)
+    if target_first:
+        first_name_matches = _scan_all_tabs_for_name(
+            clean_target_name, lambda db_name: first_name_token(db_name) == target_first
         )
+        by_identity = {}
+        for tab_name, worksheet, row_idx, row, header_row, db_name in first_name_matches:
+            by_identity.setdefault(db_name, []).append((tab_name, worksheet, row_idx, row, header_row))
 
-    return found
+        if len(by_identity) == 1:
+            matched_name, rows = next(iter(by_identity.items()))
+            print(f"⚠️ First-name-only fallback matched '{sender_name}' -> '{matched_name}'")
+            found = [(tab_name, worksheet, row_idx, row, header_row) for tab_name, worksheet, row_idx, row, header_row in rows]
+            return found, matched_name
+
+        if len(by_identity) > 1:
+            names_list = ", ".join(by_identity.keys())
+            raise LookupError(
+                f"⚠️ ไม่พบชื่อ '{sender_name}' ที่ตรงกันเป๊ะ แต่พบชื่อต้นคล้ายกันหลายคน ({names_list}) "
+                f"กรุณาให้เหรัญญิกตรวจสอบและบันทึกยอดด้วยตนเอง"
+            )
+
+    raise LookupError(
+        f"❓ ไม่พบชื่อ '{sender_name}' ในชีตปี1-ปี4 กรุณาตรวจสอบชื่อในสลิป หรือแจ้งเหรัญญิกให้เพิ่มชื่อในระบบ"
+    )
 
 def fill_tab_fifo(worksheet, row_to_update, student_record, header_row, tab_name, month, remaining_money):
     """Apply as much of remaining_money as needed to clear this tab's outstanding
@@ -394,7 +443,7 @@ def fill_tab_fifo(worksheet, row_to_update, student_record, header_row, tab_name
 
 def update_individual_income(sender_name: str, month: str, amount: float) -> str:
     try:
-        tab_matches = find_student_in_all_tabs(sender_name)
+        tab_matches, matched_full_name = find_student_in_all_tabs(sender_name)
     except LookupError as e:
         return str(e)
     except Exception as e:
@@ -402,6 +451,15 @@ def update_individual_income(sender_name: str, month: str, amount: float) -> str
         return f"❌ เกิดข้อผิดพลาดขณะค้นหาชื่อ: {str(e)}"
 
     try:
+        display_name = matched_full_name if matched_full_name else sender_name
+        # Surfaced when the match came from the first-name-only fallback (surname
+        # masked/misread on the slip) so the treasurer can double-check before trusting it.
+        caveat = (
+            f"⚠️ หมายเหตุ: จับคู่จากชื่อต้นเท่านั้น (สลิประบุว่า '{sender_name}') "
+            f"กรุณาตรวจสอบว่าเป็นคนเดียวกับ '{matched_full_name}' จริง"
+            if matched_full_name else None
+        )
+
         # 🌟 Smart FIFO Debt Clearance across academic years: clear the oldest year's
         # outstanding dues first (ปี1 -> ปี2 -> ปี3 -> ปี4), carrying any leftover
         # amount forward, the same way payments FIFO across months within one year.
@@ -419,10 +477,11 @@ def update_individual_income(sender_name: str, month: str, amount: float) -> str
             total_remaining_debt += remaining_debt
 
         if not all_filled_details:
-            return f"✅ {sender_name} จ่ายครบทุกปีการศึกษาแล้ว! ยอดค้างทั้งหมด: 0 ฿ 🎉"
+            msg = f"✅ {display_name} จ่ายครบทุกปีการศึกษาแล้ว! ยอดค้างทั้งหมด: 0 ฿ 🎉"
+            return f"{msg}\n{caveat}" if caveat else msg
 
         response_lines = [
-            f"✅ บันทึกยอดของ {sender_name} สำเร็จ!",
+            f"✅ บันทึกยอดของ {display_name} สำเร็จ!",
             ""
         ]
         response_lines.extend(all_filled_details)
@@ -435,6 +494,10 @@ def update_individual_income(sender_name: str, month: str, amount: float) -> str
             response_lines.append("🎉 ยอดค้างทั้งหมดทุกปีการศึกษา: เคลียร์ครบแล้ว!")
         else:
             response_lines.append(f"📊 ยอดค้างทั้งหมดทุกปีการศึกษา: {total_remaining_debt:.0f} ฿")
+
+        if caveat:
+            response_lines.append("")
+            response_lines.append(caveat)
 
         return "\n".join(response_lines)
 
