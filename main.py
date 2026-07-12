@@ -1,13 +1,16 @@
 import os
 import re
 import json
+import threading
+from collections import deque
 from datetime import datetime
 import pytz
 from typing import Optional
 from fastapi import FastAPI, Request, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator, ValidationError
 import gspread
+from gspread.exceptions import WorksheetNotFound
 from google.oauth2.service_account import Credentials
 from google import genai
 from google.genai import types
@@ -100,6 +103,40 @@ MONTH_NAMES = {
     9: "พ.ย.", 10: "ธ.ค.", 11: "ม.ค.-ก.พ.-มี.ค."
 }
 
+# Full Thai month name (as Gemini reads it off the slip) -> short abbreviation used in sheet headers
+THAI_MONTH_FULL_TO_ABBR = {
+    "มกราคม": "ม.ค.", "กุมภาพันธ์": "ก.พ.", "มีนาคม": "มี.ค.", "เมษายน": "เม.ย.",
+    "พฤษภาคม": "พ.ค.", "มิถุนายน": "มิ.ย.", "กรกฎาคม": "ก.ค.", "สิงหาคม": "ส.ค.",
+    "กันยายน": "ก.ย.", "ตุลาคม": "ต.ค.", "พฤศจิกายน": "พ.ย.", "ธันวาคม": "ธ.ค."
+}
+
+# Student roster tabs to search when matching a slip's sender name (a slip carries no
+# "which year" field, so every tab must be checked instead of assuming one fixed tab)
+STUDENT_TABS = ["ปี1", "ปี2", "ปี3", "ปี4"]
+
+# In-memory idempotency guard: LINE retries webhook delivery if we don't ack fast enough,
+# which would otherwise double-credit the same slip. Bounded so it can't grow unbounded.
+_processed_message_ids = set()
+_processed_message_order = deque()
+_processed_lock = threading.Lock()
+_MAX_PROCESSED_IDS = 2000
+
+def mark_processed(message_id: str) -> bool:
+    """Returns True the first time a message_id is seen, False on any repeat (duplicate webhook)."""
+    with _processed_lock:
+        if message_id in _processed_message_ids:
+            return False
+        _processed_message_ids.add(message_id)
+        _processed_message_order.append(message_id)
+        if len(_processed_message_order) > _MAX_PROCESSED_IDS:
+            oldest = _processed_message_order.popleft()
+            _processed_message_ids.discard(oldest)
+        return True
+
+# Serializes read-modify-write access to the Google Sheet so two slips arriving close
+# together can't both read the same stale cell value and clobber each other's update.
+_sheet_write_lock = threading.Lock()
+
 # Google Sheets Auth
 scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
 creds = Credentials.from_service_account_file(GOOGLE_SERVICE_ACCOUNT_FILE, scopes=scopes)
@@ -110,7 +147,7 @@ sheet = gc.open_by_key(SPREADSHEET_ID)
 ai_client = genai.Client(api_key=os.getenv('GEMINI_API_KEY'))
 
 def clean_numeric(value):
-    if not value: 
+    if not value:
         return 0.0
     try:
         # Remove everything except digits, decimal point, and negative sign
@@ -118,6 +155,54 @@ def clean_numeric(value):
         return float(cleaned) if cleaned else 0.0
     except ValueError:
         return 0.0
+
+def detect_image_mime_type(image_bytes: bytes) -> str:
+    """Sniff the real image format from its magic bytes instead of assuming PNG.
+    LINE image messages are most commonly JPEG; sending the wrong mime_type to
+    Gemini's vision model degrades how reliably it reads digits off the slip."""
+    if image_bytes[:3] == b'\xff\xd8\xff':
+        return 'image/jpeg'
+    if image_bytes[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'image/png'
+    if image_bytes[:6] in (b'GIF87a', b'GIF89a'):
+        return 'image/gif'
+    if len(image_bytes) >= 12 and image_bytes[:4] == b'RIFF' and image_bytes[8:12] == b'WEBP':
+        return 'image/webp'
+    return 'image/jpeg'
+
+def clean_person_name(name: str) -> str:
+    cleaned = re.sub(r'(นาย|นางสาว|น\.ส\.|ด\.ช\.|ด\.ญ\.)\s*', '', name or '')
+    return re.sub(r'\s+', ' ', cleaned).strip()
+
+def names_match(clean_target_name: str, db_name: str) -> bool:
+    """Exact or substring match only. The old version also matched on the first 6
+    characters or on 2+ shared name tokens, which was loose enough to credit the
+    wrong classmate when names were similar — removed in favor of flagging as
+    ambiguous instead of guessing."""
+    if not clean_target_name or not db_name:
+        return False
+    if clean_target_name == db_name:
+        return True
+    return clean_target_name in db_name or db_name in clean_target_name
+
+def find_column_for_month(header_row, expected_config, month_str: str):
+    """Best-effort match of the slip's Thai month text to a sheet column, so a
+    payment is applied to the month it's actually for before falling back to FIFO."""
+    if not month_str:
+        return None
+    month_str = month_str.strip()
+    abbr = THAI_MONTH_FULL_TO_ABBR.get(month_str, "")
+    for col_idx in expected_config.keys():
+        header_text = header_row[col_idx - 1].strip() if col_idx - 1 < len(header_row) else ""
+        known_abbr = MONTH_NAMES.get(col_idx, "")
+        for text in (header_text, known_abbr):
+            if not text:
+                continue
+            if month_str in text or text in month_str:
+                return col_idx
+            if abbr and (abbr in text or text in abbr):
+                return col_idx
+    return None
 
 # ==========================
 # 2. Pydantic Models
@@ -127,6 +212,23 @@ class SlipResult(BaseModel):
     amount: float
     date_time: str
     month: str
+
+    @field_validator('amount', mode='before')
+    @classmethod
+    def parse_amount(cls, v):
+        # Gemini is asked for a decimal number but sometimes still returns a
+        # comma/currency-formatted string (e.g. "1,234.00" or "1,234 บาท") —
+        # normalize that before it hits float() coercion.
+        if isinstance(v, str):
+            cleaned = re.sub(r'[^\d.\-]', '', v)
+            if not cleaned:
+                raise ValueError('อ่านจำนวนเงินจากสลิปไม่ได้')
+            v = float(cleaned)
+        if v is None or v <= 0:
+            raise ValueError('จำนวนเงินต้องมากกว่า 0')
+        if v > 1_000_000:
+            raise ValueError('จำนวนเงินสูงผิดปกติ (เกิน 1,000,000 บาท) กรุณาตรวจสอบสลิปอีกครั้ง')
+        return round(v, 2)
 
 class ExpenseEntry(BaseModel):
     description: str
@@ -154,10 +256,11 @@ def analyze_slip_with_gemini(image_bytes: bytes) -> SlipResult:
     - date_time: วันเวลาที่โอน
     - month: เดือนไทยที่ผู้โอนจ่าย (เช่น มิถุนายน, กรกฎาคม)
     """
+    mime_type = detect_image_mime_type(image_bytes)
     response = ai_client.models.generate_content(
         model='gemini-2.5-flash',
         contents=[
-            types.Part.from_bytes(data=image_bytes, mime_type='image/png'),
+            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
             prompt
         ],
         config=types.GenerateContentConfig(response_mime_type="application/json")
@@ -165,104 +268,97 @@ def analyze_slip_with_gemini(image_bytes: bytes) -> SlipResult:
     data = json.loads(response.text.strip())
     return SlipResult(**data)
 
-def update_individual_income(tab_name: str, sender_name: str, month: str, amount: float) -> str:
-    try:
-        worksheet = sheet.worksheet(tab_name)
+def find_student_across_tabs(sender_name: str):
+    """Search every year tab (ปี1-ปี4) for a student matching sender_name, instead of
+    assuming a fixed tab. A slip carries no "which year" field, so guessing one tab
+    risked crediting a same-named student in the wrong sheet entirely.
+    Returns (tab_name, worksheet, row_to_update, student_record, header_row) for a
+    single unambiguous match, or raises LookupError describing why it couldn't."""
+    clean_target_name = clean_person_name(sender_name)
+    candidates = []  # (tab_name, worksheet, row_idx, record, header_row)
+
+    for tab_name in STUDENT_TABS:
+        try:
+            worksheet = sheet.worksheet(tab_name)
+        except WorksheetNotFound:
+            continue
+
         records = worksheet.get_all_values()
         if not records:
-            return "❌ ไม่สามารถอ่านข้อมูลได้"
-
-        # 🌟 Get expected amounts configuration for this tab
-        expected_config = EXPECTED_AMOUNTS.get(tab_name, {})
-
-        # For Year 3 and Year 4, analyze from actual sheet headers if config is empty
-        if not expected_config and tab_name in ["ปี3", "ปี4"]:
-            header_row = records[0] if records else []
-            for col_idx in range(3, len(header_row)):  # Start from column D (index 3)
-                # Default to 100 for all columns in Year 3/4
-                expected_config[col_idx + 1] = 100  # +1 because header_row is 0-indexed but we use 1-indexed columns
-
-        print(f"🔍 Expected config for {tab_name}: {expected_config}")
-
-        # Find the student (with improved name matching)
-        # 🌟 Improved: Remove prefixes but keep spaces between name parts
-        clean_target_name = re.sub(r'(นาย|นางสาว|น\.ส\.|ด\.ช\.|ด\.ญ\.)\s*', '', sender_name)
-        # Also remove extra spaces but keep single space between name parts
-        clean_target_name = re.sub(r'\s+', ' ', clean_target_name).strip()
-
-        print(f"🔍 Searching for: '{clean_target_name}' (original: '{sender_name}')")
-
-        row_to_update = -1
-        student_record = None
+            continue
+        header_row = records[0]
 
         for idx, row in enumerate(records):
             if idx < 1 or len(row) < 2:
                 continue
-
-            # Skip summary rows (ยอดรวม...)
             if "ยอดรวม" in row[1] or "รวม" in row[1]:
-                print(f"  Skipping summary row {idx+1}: {row[1]}")
                 continue
-
-            # Skip rows with empty name!
             if not row[1] or len(row[1].strip()) == 0:
-                print(f"  Skipping empty row {idx+1}")
                 continue
 
-            # Clean database name similarly
-            db_name = re.sub(r'(นาย|นางสาว|น\.ส\.|ด\.ช\.|ด\.ญ\.)\s*', '', row[1])
-            db_name = re.sub(r'\s+', ' ', db_name).strip()
+            db_name = clean_person_name(row[1])
+            if names_match(clean_target_name, db_name):
+                candidates.append((tab_name, worksheet, idx + 1, row, header_row))
 
-            print(f"  Checking row {idx+1}: '{row[1]}' (clean: '{db_name}')")
+    if len(candidates) == 0:
+        raise LookupError(
+            f"❓ ไม่พบชื่อ '{sender_name}' ในชีตปี1-ปี4 กรุณาตรวจสอบชื่อในสลิป หรือแจ้งเหรัญญิกให้เพิ่มชื่อในระบบ"
+        )
 
-            # 🌟 Enhanced matching logic with multiple strategies
-            match_found = False
+    if len(candidates) > 1:
+        locations = ", ".join(f"{tab}(แถว {row_idx})" for tab, _, row_idx, _, _ in candidates)
+        raise LookupError(
+            f"⚠️ พบชื่อ '{sender_name}' ตรงกันมากกว่า 1 ตำแหน่ง ({locations}) "
+            f"กรุณาให้เหรัญญิกตรวจสอบและบันทึกยอดด้วยตนเองเพื่อป้องกันการลงผิดคน"
+        )
 
-            # Strategy 1: Exact match
-            if clean_target_name == db_name:
-                print(f"  ✅ Exact match!")
-                match_found = True
+    return candidates[0]
 
-            # Strategy 2: Contains (target in db or db in target)
-            elif clean_target_name in db_name or db_name in clean_target_name:
-                print(f"  ✅ Contains match!")
-                match_found = True
+def update_individual_income(sender_name: str, month: str, amount: float) -> str:
+    try:
+        tab_name, worksheet, row_to_update, student_record, header_row = find_student_across_tabs(sender_name)
+    except LookupError as e:
+        return str(e)
+    except Exception as e:
+        print(f"❌ Error searching for student '{sender_name}': {str(e)}")
+        return f"❌ เกิดข้อผิดพลาดขณะค้นหาชื่อ: {str(e)}"
 
-            # Strategy 3: First 6 characters match (for partial names)
-            elif len(clean_target_name) >= 6 and len(db_name) >= 6:
-                if clean_target_name[:6] == db_name[:6]:
-                    print(f"  ✅ First 6 chars match!")
-                    match_found = True
+    try:
+        # 🌟 Get expected amounts configuration for this tab
+        expected_config = dict(EXPECTED_AMOUNTS.get(tab_name, {}))
 
-            # Strategy 4: Split into parts and check if all parts exist
-            else:
-                target_parts = set(clean_target_name.split())
-                db_parts = set(db_name.split())
-                # Check if at least 2 parts match (for names with 2+ parts)
-                if len(target_parts) >= 2 and len(db_parts) >= 2:
-                    common_parts = target_parts.intersection(db_parts)
-                    if len(common_parts) >= 2:
-                        print(f"  ✅ Multiple parts match: {common_parts}")
-                        match_found = True
+        # For Year 3 and Year 4, analyze from actual sheet headers if config is empty
+        if not expected_config and tab_name in ["ปี3", "ปี4"]:
+            for col_idx in range(3, len(header_row)):  # Start from column D (index 3)
+                expected_config[col_idx + 1] = 100  # +1 because header_row is 0-indexed but we use 1-indexed columns
 
-            if match_found:
-                print(f"✅ Found match at row {idx+1}!")
-                row_to_update = idx + 1
-                student_record = row
-                break
+        print(f"🔍 Expected config for {tab_name}: {expected_config}")
 
-        if row_to_update == -1:
-            return f"❓ ไม่พบชื่อ {sender_name} ใน {tab_name}"
+        # Track cells written during this call so the end-of-call debt summary
+        # reflects payments just made instead of the stale pre-write snapshot.
+        updated_cells = {}
 
-        # 🌟 Smart FIFO Debt Clearance Logic
-        remaining_money = amount
-        filled_details = []
-        total_remaining_debt = 0
+        def get_cell_value(col_idx):
+            if col_idx in updated_cells:
+                return updated_cells[col_idx]
+            current_value_str = student_record[col_idx - 1].strip() if col_idx <= len(student_record) else ""
+            if current_value_str:
+                cleaned_str = current_value_str.replace(',', '').replace('$', '').replace('฿', '').strip()
+                if cleaned_str.replace('.', '', 1).lstrip('-').isdigit():
+                    return float(cleaned_str)
+            return 0.0
 
-        # Sort columns by index (left to right = oldest to newest)
+        # 🌟 Smart FIFO Debt Clearance Logic, prioritizing the month the slip is actually for
         sorted_columns = sorted(expected_config.keys())
+        target_col = find_column_for_month(header_row, expected_config, month)
+        if target_col is not None and target_col in sorted_columns:
+            sorted_columns.remove(target_col)
+            sorted_columns.insert(0, target_col)
 
-        print(f"🔍 Processing columns in FIFO order: {sorted_columns}")
+        remaining_money = round(amount, 2)
+        filled_details = []
+
+        print(f"🔍 Processing columns in order: {sorted_columns} (month match: {target_col})")
         print(f"🔍 Remaining money to distribute: {remaining_money} ฿")
 
         for col_idx in sorted_columns:
@@ -273,71 +369,41 @@ def update_individual_income(tab_name: str, sender_name: str, month: str, amount
             if col_idx == 3:
                 continue
 
-            # Get expected amount for this column
             max_expected = expected_config.get(col_idx, 100)
+            current_value = get_cell_value(col_idx)
 
-            # 🛡️ Safe value parsing with error handling
-            current_value_str = student_record[col_idx-1].strip() if col_idx <= len(student_record) else ""
-            current_value = 0.0
-            try:
-                if current_value_str:
-                    # Remove commas, currency symbols, etc.
-                    cleaned_str = current_value_str.replace(',', '').replace('$', '').replace('฿', '').strip()
-                    if cleaned_str.replace('.', '', 1).isdigit():
-                        current_value = float(cleaned_str)
-            except (ValueError, AttributeError):
-                current_value = 0.0
-                print(f"  ⚠️ Non-numeric value in column {col_idx}: '{current_value_str}' - treating as 0")
-
-            # Calculate remaining debt for this column
             if current_value < max_expected:
-                needed = max_expected - current_value
-                total_remaining_debt += needed
+                needed = round(max_expected - current_value, 2)
+                pay = round(min(remaining_money, needed), 2)
+                new_val = round(current_value + pay, 2)
 
-                # Fill this column
-                pay = min(remaining_money, needed)
-                new_val = current_value + pay
-
-                # Update Google Sheets
                 worksheet.update_cell(row_to_update, col_idx, new_val)
-                remaining_money -= pay
+                updated_cells[col_idx] = new_val
+                remaining_money = round(remaining_money - pay, 2)
 
-                # Get month name for user-friendly message
                 month_name = MONTH_NAMES.get(col_idx, f"คอลัมน์ {col_idx}")
-
-                # Format detail message
                 status = "ครบแล้ว" if new_val >= max_expected else f"คงเหลืออีก {max_expected - new_val:.0f}"
                 filled_details.append(f"• {month_name} (คอลัมน์ {col_idx}): เติม {pay:.0f}฿ ({new_val:.0f}/{max_expected}฿ - {status})")
 
                 print(f"💸 Updated column {col_idx}: {current_value:.0f} → {new_val:.0f} (paid {pay:.0f}฿)")
             else:
-                # Column already full
                 print(f"  ✓ Column {col_idx} already full ({current_value:.0f}/{max_expected}฿)")
 
-        # Calculate total remaining debt after payment
-        remaining_debt_after = 0
+        # Calculate total remaining debt after payment (using post-write values)
+        remaining_debt_after = 0.0
         for col_idx in sorted_columns:
             if col_idx == 3:
                 continue
             max_expected = expected_config.get(col_idx, 100)
-            current_value_str = student_record[col_idx-1].strip() if col_idx <= len(student_record) else ""
-            current_value = 0.0
-            try:
-                if current_value_str:
-                    cleaned_str = current_value_str.replace(',', '').replace('$', '').replace('฿', '').strip()
-                    if cleaned_str.replace('.', '', 1).isdigit():
-                        current_value = float(cleaned_str)
-            except (ValueError, AttributeError):
-                current_value = 0.0
+            current_value = get_cell_value(col_idx)
             if current_value < max_expected:
                 remaining_debt_after += (max_expected - current_value)
 
-        # 🎨 User-friendly response message
         if not filled_details:
-            return f"✅ {sender_name} จ่ายครบทุกช่องแล้ว! ยอดค้างทั้งหมด: 0 ฿ 🎉"
+            return f"✅ {sender_name} ({tab_name}) จ่ายครบทุกช่องแล้ว! ยอดค้างทั้งหมด: 0 ฿ 🎉"
 
         response_lines = [
-            f"✅ บันทึกยอดของ {sender_name} สำเร็จ!",
+            f"✅ บันทึกยอดของ {sender_name} ({tab_name}) สำเร็จ!",
             ""
         ]
         response_lines.extend(filled_details)
@@ -379,17 +445,32 @@ async def line_webhook(request: Request, x_line_signature: str = Header(None)):
 def handle_image(event):
     message_id = event.message.id
     reply_token = event.reply_token
+
+    # LINE retries webhook delivery if we don't ack fast enough (Gemini + Sheets
+    # calls can exceed that window) — without this guard a retry double-credits the slip.
+    if not mark_processed(message_id):
+        print(f"⚠️ Skipping duplicate webhook delivery for message {message_id}")
+        return
+
+    status_msg = None
     try:
         with ApiClient(line_config) as api_client:
             blob_api = MessagingApiBlob(api_client)
             image_bytes = blob_api.get_message_content(message_id)
-            
-            result = analyze_slip_with_gemini(image_bytes)
-            print(f"🧠 Result: {result}")
-            
-            status_msg = update_individual_income(TAB_MAPPING["year3"], result.sender_name, result.month, result.amount)
-            print(f"📊 Status: {status_msg}")
-            
+
+            try:
+                result = analyze_slip_with_gemini(image_bytes)
+            except (json.JSONDecodeError, ValidationError) as parse_err:
+                print(f"❌ Slip parsing failed: {parse_err}")
+                status_msg = "❌ อ่านข้อมูลจากสลิปไม่ได้ กรุณาถ่ายรูปให้ชัดเจนแล้วส่งใหม่อีกครั้งครับ"
+            else:
+                print(f"🧠 Result: {result}")
+                # Serializes sheet read-modify-write so two slips arriving close
+                # together can't race on the same cell and silently drop an update.
+                with _sheet_write_lock:
+                    status_msg = update_individual_income(result.sender_name, result.month, result.amount)
+                print(f"📊 Status: {status_msg}")
+
             messaging_api = MessagingApi(api_client)
             messaging_api.reply_message(
                 ReplyMessageRequest(
@@ -398,7 +479,22 @@ def handle_image(event):
                 )
             )
     except Exception as e:
-        print(f"❌ {str(e)}")
+        print(f"❌ Unexpected error handling image message: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        # Always let the user know something happened instead of silently dropping
+        # their slip — otherwise they have no signal and are likely to resend it.
+        try:
+            with ApiClient(line_config) as api_client:
+                messaging_api = MessagingApi(api_client)
+                messaging_api.reply_message(
+                    ReplyMessageRequest(
+                        reply_token=reply_token,
+                        messages=[TextMessage(text="❌ เกิดข้อผิดพลาดในระบบ กรุณาลองใหม่อีกครั้ง หรือแจ้งเหรัญญิกครับ")]
+                    )
+                )
+        except Exception as reply_err:
+            print(f"❌ Failed to send error reply: {str(reply_err)}")
 
 def get_realtime_data():
     sheet = gc.open_by_key(SPREADSHEET_ID)
@@ -636,7 +732,7 @@ async def add_expense(expense: ExpenseEntry):
         for col_idx, header in enumerate(header_row):
             clean_header = header.strip()
             if clean_header == "วันที่" or clean_header == "Date":
-                row_data[col_idx] = datetime.now().strftime("%d/%m/%Y")
+                row_data[col_idx] = datetime.now(thailand_tz).strftime("%d/%m/%Y")
             elif clean_header == "รายละเอียด" or clean_header == "Description":
                 row_data[col_idx] = expense.description
             elif clean_header == "หมวดหมู่" or clean_header == "Category":
@@ -697,7 +793,7 @@ async def set_starting_cash(request: StartingCashRequest):
         for col_idx, header in enumerate(header_row):
             clean_header = header.strip()
             if clean_header == "วันที่" or clean_header == "Date":
-                row_data[col_idx] = datetime.now().strftime("%d/%m/%Y")
+                row_data[col_idx] = datetime.now(thailand_tz).strftime("%d/%m/%Y")
             elif clean_header == "รายละเอียด" or clean_header == "Description":
                 row_data[col_idx] = "เงินเริ่มต้นในคลัง"
             elif clean_header == "หมวดหมู่" or clean_header == "Category":
