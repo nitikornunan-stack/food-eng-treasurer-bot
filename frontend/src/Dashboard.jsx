@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from 'react'
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts'
 import {
   RefreshCw, Plus, Users, TrendingDown, TrendingUp, Wallet,
-  ChevronDown, PieChart as PieChartIcon, Receipt, Bot
+  ChevronDown, PieChart as PieChartIcon, Receipt, Bot,
+  Activity, CheckCircle2, Clock3, MessageCircle, CalendarRange
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -11,6 +12,12 @@ import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import { apiFetch, AuthError } from '@/lib/api'
+
+// Shared focus-visible ring for the hand-rolled <button> elements below — the
+// shadcn Button component gets this via its own cva variants, but these plain
+// buttons (tab nav, filter chips, accordion toggles) had no visible focus
+// indicator at all, a real gap for keyboard navigation.
+const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
 
 // Categorical palette validated for the app's dark surface with
 // scripts/validate_palette.js (CVD-safe adjacent-pair contrast) — swapped in for
@@ -286,6 +293,7 @@ const Dashboard = ({ onAuthError }) => {
             <button
               onClick={() => setActiveTab('overview')}
               className={cn(
+                FOCUS_RING,
                 "flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
                 activeTab === 'overview'
                   ? "bg-primary text-primary-foreground shadow-lg"
@@ -298,6 +306,7 @@ const Dashboard = ({ onAuthError }) => {
             <button
               onClick={() => setActiveTab('ai')}
               className={cn(
+                FOCUS_RING,
                 "flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
                 activeTab === 'ai'
                   ? "bg-primary text-primary-foreground shadow-lg"
@@ -318,7 +327,7 @@ const Dashboard = ({ onAuthError }) => {
               <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 border-2 border-primary/30 mb-3 animate-float">
                 <span className="text-3xl">⚙️🍲</span>
               </div>
-              <h1 className="text-2xl font-extrabold text-primary tracking-wide drop-shadow-[0_0_8px_rgba(255,140,0,0.5)]">
+              <h1 className="text-2xl font-extrabold text-primary tracking-wide">
                 FOOD ENG TREASURER
               </h1>
               <p className="text-muted-foreground text-sm mt-1">ระบบแคชบอร์ดเหรัญญิกสาขา</p>
@@ -337,7 +346,7 @@ const Dashboard = ({ onAuthError }) => {
                   variant="secondary"
                   className="gap-2"
                 >
-                  <div className={cn("w-3 h-3 rounded-full", autoRefresh ? "bg-green-400" : "bg-destructive")} />
+                  <div className={cn("w-3 h-3 rounded-full", autoRefresh ? "bg-success" : "bg-destructive")} />
                   {autoRefresh ? "Auto-refresh ON" : "Auto-refresh OFF"}
                 </Button>
               </div>
@@ -352,7 +361,10 @@ const Dashboard = ({ onAuthError }) => {
             <Card className="border-border">
               <CardContent className="p-6">
                 <div className="flex items-center justify-between mb-4">
-                  <span className="text-sm font-semibold text-muted-foreground">📊 ความคืบหน้าการเก็บเงิน</span>
+                  <span className="text-sm font-semibold text-muted-foreground flex items-center gap-2">
+                    <Activity className="w-4 h-4" />
+                    ความคืบหน้าการเก็บเงิน
+                  </span>
                   <span className="text-sm font-bold">{data.total_collected_items} รายการ</span>
                 </div>
                 <div className="w-full h-3 bg-secondary/20 rounded-full overflow-hidden">
@@ -371,7 +383,7 @@ const Dashboard = ({ onAuthError }) => {
 
             {/* KPI Cards */}
             <div className="grid gap-4">
-              <Card className="border-primary/30 animate-glow-pulse" style={{ animationDelay: '0.1s' }}>
+              <Card className="border-primary/30">
                 <CardContent className="p-6">
                   <div className="flex items-start justify-between">
                     <div className="p-3 rounded-xl bg-primary/10">
@@ -399,7 +411,7 @@ const Dashboard = ({ onAuthError }) => {
                         </p>
                         <button
                           onClick={() => setIsEditingVault(true)}
-                          className="text-xs text-muted-foreground hover:text-primary transition-colors"
+                          className={cn(FOCUS_RING, "text-xs text-muted-foreground hover:text-primary transition-colors rounded")}
                         >
                           แก้ไข
                         </button>
@@ -410,7 +422,7 @@ const Dashboard = ({ onAuthError }) => {
               </Card>
 
               <div className="grid grid-cols-2 gap-4">
-                <Card style={{ animationDelay: '0.2s' }} className="animate-slide-up">
+                <Card className="animate-slide-up">
                   <CardContent className="p-6">
                     <div className="p-2 rounded-lg bg-secondary/10 w-fit mb-3">
                       <TrendingDown className="w-5 h-5 text-secondary" />
@@ -421,21 +433,21 @@ const Dashboard = ({ onAuthError }) => {
                   </CardContent>
                 </Card>
 
-                <Card style={{ animationDelay: '0.3s' }} className="animate-slide-up">
+                <Card className="animate-slide-up">
                   <CardContent className="p-6">
                     <div className={cn(
                       "p-2 rounded-lg w-fit mb-3",
-                      data.net_cash_in_treasury >= 0 ? "bg-green-500/10" : "bg-destructive/10"
+                      data.net_cash_in_treasury >= 0 ? "bg-success/10" : "bg-destructive/10"
                     )}>
                       <TrendingUp className={cn(
                         "w-5 h-5",
-                        data.net_cash_in_treasury >= 0 ? "text-green-400" : "text-destructive"
+                        data.net_cash_in_treasury >= 0 ? "text-success" : "text-destructive"
                       )} />
                     </div>
                     <p className="text-xs text-muted-foreground font-medium mb-1">เงินคงเหลือ</p>
                     <p className={cn(
                       "text-2xl font-bold",
-                      data.net_cash_in_treasury >= 0 ? "text-green-400" : "text-destructive"
+                      data.net_cash_in_treasury >= 0 ? "text-success" : "text-destructive"
                     )}>
                       {(data.net_cash_in_treasury || 0).toLocaleString()} ฿
                     </p>
@@ -445,7 +457,7 @@ const Dashboard = ({ onAuthError }) => {
             </div>
 
             {/* Status Cards */}
-            <div className="grid grid-cols-3 gap-3" style={{ animationDelay: '0.4s' }}>
+            <div className="grid grid-cols-3 gap-3">
               <Card className="border-border">
                 <CardContent className="p-4 text-center">
                   <Users className="w-5 h-5 mx-auto mb-2 text-muted-foreground" />
@@ -453,16 +465,16 @@ const Dashboard = ({ onAuthError }) => {
                   <p className="text-2xl font-extrabold">{paidCount + pendingCount}</p>
                 </CardContent>
               </Card>
-              <Card className="border-green-500/30 bg-green-500/5">
+              <Card className="border-success/30 bg-success/5">
                 <CardContent className="p-4 text-center">
-                  <div className="text-xl mb-2">🟢</div>
+                  <CheckCircle2 className="w-5 h-5 mx-auto mb-2 text-success" />
                   <p className="text-xs text-muted-foreground font-medium mb-1">จ่ายแล้ว</p>
-                  <p className="text-2xl font-extrabold text-green-400">{paidCount}</p>
+                  <p className="text-2xl font-extrabold text-success">{paidCount}</p>
                 </CardContent>
               </Card>
               <Card className="border-destructive/30 bg-destructive/5">
                 <CardContent className="p-4 text-center">
-                  <div className="text-xl mb-2">🔴</div>
+                  <Clock3 className="w-5 h-5 mx-auto mb-2 text-destructive" />
                   <p className="text-xs text-muted-foreground font-medium mb-1">ค้างจ่าย</p>
                   <p className="text-2xl font-extrabold text-destructive">{pendingCount}</p>
                 </CardContent>
@@ -470,7 +482,7 @@ const Dashboard = ({ onAuthError }) => {
             </div>
 
             {/* Expense Chart + Add Expense */}
-            <Card style={{ animationDelay: '0.5s' }} className="animate-slide-up">
+            <Card className="animate-slide-up">
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <CardTitle className="text-lg font-bold text-primary flex items-center gap-2">
                   <PieChartIcon className="w-5 h-5" />
@@ -531,10 +543,13 @@ const Dashboard = ({ onAuthError }) => {
             </Card>
 
             {/* Students Section */}
-            <Card style={{ animationDelay: '0.6s' }} className="animate-slide-up">
+            <Card className="animate-slide-up">
               <CardHeader className="pb-3">
                 <div className="flex flex-col gap-3">
-                  <CardTitle className="text-lg font-bold text-primary">👥 รายชื่อเพื่อนร่วมรุ่น</CardTitle>
+                  <CardTitle className="text-lg font-bold text-primary flex items-center gap-2">
+                    <Users className="w-5 h-5" />
+                    รายชื่อเพื่อนร่วมรุ่น
+                  </CardTitle>
                   <Input
                     type="text"
                     placeholder="🔍 ค้นหาชื่อ..."
@@ -557,6 +572,7 @@ const Dashboard = ({ onAuthError }) => {
                         key={key}
                         onClick={() => setSelectedYear(key)}
                         className={cn(
+                          FOCUS_RING,
                           "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
                           selectedYear === key
                             ? "bg-primary text-primary-foreground border-primary"
@@ -572,6 +588,7 @@ const Dashboard = ({ onAuthError }) => {
                   <button
                     onClick={() => setStudentTab('all')}
                     className={cn(
+                      FOCUS_RING,
                       "flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all border",
                       studentTab === 'all'
                         ? "bg-primary text-primary-foreground border-primary"
@@ -583,9 +600,10 @@ const Dashboard = ({ onAuthError }) => {
                   <button
                     onClick={() => setStudentTab('paid')}
                     className={cn(
+                      FOCUS_RING,
                       "flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all border",
                       studentTab === 'paid'
-                        ? "bg-green-500/20 text-green-400 border-green-500/30"
+                        ? "bg-success/20 text-success border-success/30"
                         : "border-border text-muted-foreground hover:text-foreground"
                     )}
                   >
@@ -594,6 +612,7 @@ const Dashboard = ({ onAuthError }) => {
                   <button
                     onClick={() => setStudentTab('pending')}
                     className={cn(
+                      FOCUS_RING,
                       "flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all border",
                       studentTab === 'pending'
                         ? "bg-destructive/20 text-destructive border-destructive/30"
@@ -631,9 +650,14 @@ const Dashboard = ({ onAuthError }) => {
                             disabled={nudgingName === student.name}
                             size="sm"
                             variant="default"
-                            className="text-xs"
+                            className="text-xs gap-1"
                           >
-                            {nudgingName === student.name ? '⏳ กำลังส่ง...' : '💬 แจ้งเตือน'}
+                            {nudgingName === student.name ? (
+                              <RefreshCw className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <MessageCircle className="w-3 h-3" />
+                            )}
+                            {nudgingName === student.name ? 'กำลังส่ง...' : 'แจ้งเตือน'}
                           </Button>
                         )}
                       </div>
@@ -650,10 +674,10 @@ const Dashboard = ({ onAuthError }) => {
 
             {/* Per-Year Breakdown (collapsible — keeps the page scannable with 4 years) */}
             {data.per_year_data && Object.keys(data.per_year_data).length > 0 && (
-              <Card className="animate-slide-up" style={{ animationDelay: '0.7s' }}>
+              <Card className="animate-slide-up">
                 <CardHeader className="pb-3">
                   <CardTitle className="text-lg font-bold text-primary flex items-center gap-2">
-                    <Users className="w-5 h-5" />
+                    <CalendarRange className="w-5 h-5" />
                     สรุปรายปีการศึกษา
                   </CardTitle>
                 </CardHeader>
@@ -665,7 +689,7 @@ const Dashboard = ({ onAuthError }) => {
                       <div key={year} className="rounded-xl border border-border overflow-hidden">
                         <button
                           onClick={() => setExpandedYears(prev => ({ ...prev, [year]: !prev[year] }))}
-                          className="w-full flex items-center justify-between p-4 bg-secondary/5 hover:bg-secondary/10 transition-colors"
+                          className={cn(FOCUS_RING, "w-full flex items-center justify-between p-4 bg-secondary/5 hover:bg-secondary/10 transition-colors")}
                         >
                           <div className="flex items-center gap-3">
                             <span className="font-bold text-primary">{year}</span>
@@ -678,9 +702,9 @@ const Dashboard = ({ onAuthError }) => {
                         {isExpanded && (
                           <div className="p-4 space-y-4 border-t border-border">
                             <div className="grid grid-cols-2 gap-2">
-                              <div className="p-3 rounded-lg bg-green-500/10 border border-green-500/30">
+                              <div className="p-3 rounded-lg bg-success/10 border border-success/30">
                                 <p className="text-xs text-muted-foreground">จ่ายแล้ว</p>
-                                <p className="text-xl font-bold text-green-400">{yearData.paid_count} คน</p>
+                                <p className="text-xl font-bold text-success">{yearData.paid_count} คน</p>
                               </div>
                               <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30">
                                 <p className="text-xs text-muted-foreground">ค้างจ่าย</p>
@@ -708,7 +732,7 @@ const Dashboard = ({ onAuthError }) => {
             )}
 
             {/* Expense History */}
-            <Card className="animate-slide-up" style={{ animationDelay: '0.8s' }}>
+            <Card className="animate-slide-up">
               <CardHeader className="pb-3">
                 <CardTitle className="text-lg font-bold text-primary flex items-center gap-2">
                   <Receipt className="w-5 h-5" />
@@ -743,7 +767,10 @@ const Dashboard = ({ onAuthError }) => {
         {activeTab === 'ai' && (
           <div className="pt-4 flex flex-col h-[calc(100vh-8rem)] animate-slide-up">
             <div className="text-center mb-4">
-              <h2 className="text-xl font-extrabold text-primary">🤖 AI Financial Advisor</h2>
+              <h2 className="text-xl font-extrabold text-primary flex items-center justify-center gap-2">
+                <Bot className="w-5 h-5" />
+                AI Financial Advisor
+              </h2>
               <p className="text-muted-foreground text-sm">สอบถามเกี่ยวกับการเงินของสาขา</p>
             </div>
 
@@ -800,7 +827,10 @@ const Dashboard = ({ onAuthError }) => {
       <Dialog open={showExpenseModal} onOpenChange={setShowExpenseModal}>
         <DialogContent className="bg-card border-border">
           <DialogHeader>
-            <DialogTitle className="text-primary text-xl font-bold">➕ เพิ่มรายการจ่าย</DialogTitle>
+            <DialogTitle className="text-primary text-xl font-bold flex items-center gap-2">
+              <Plus className="w-5 h-5" />
+              เพิ่มรายการจ่าย
+            </DialogTitle>
           </DialogHeader>
           {addExpenseError && (
             <p className="text-sm text-destructive">{addExpenseError}</p>

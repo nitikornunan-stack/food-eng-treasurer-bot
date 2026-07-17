@@ -22,6 +22,10 @@ export default {
           DEFAULT: '#ff6b6b',
           foreground: '#000000',
         },
+        success: {
+          DEFAULT: '#22c55e',
+          foreground: '#000000',
+        },
         muted: {
           DEFAULT: '#062218',
           foreground: '#94a3b8',
