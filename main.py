@@ -593,11 +593,18 @@ async def login(request: LoginRequest):
 
 @app.post("/webhook")
 async def line_webhook(request: Request, x_line_signature: str = Header(None)):
+    # A missing header previously fell through to handler.handle(None) which
+    # blew up as an unhandled exception -> HTTP 500. Real LINE traffic always
+    # signs, so anything unsigned (scanners, manual curl) gets a clean 400.
+    if not x_line_signature:
+        raise HTTPException(status_code=400, detail="Missing signature")
     body = await request.body()
     try:
         handler.handle(body.decode('utf-8'), x_line_signature)
     except InvalidSignatureError:
         raise HTTPException(status_code=400, detail="Invalid signature")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="Invalid body encoding")
     return {"status": "success"}
 
 @handler.add(MessageEvent, message=ImageMessageContent)
@@ -696,10 +703,16 @@ def get_realtime_data():
                 continue
             val = str(row[col_idx]).strip()
             
-            if "ค่าใช้จ่าย" in h:
-                amount_val = clean_numeric(val)
-            elif "รายละเอียด" in h or "รายการ" in h:
+            # "รายละเอียด" must be checked BEFORE "ค่าใช้จ่าย": the description
+            # column is literally named "รายละเอียดค่าใช้จ่าย", so the substring
+            # test for the amount column matches it too. With the old order the
+            # description was never captured (always rendered blank on the
+            # dashboard) and the amount was only right because the real amount
+            # column comes later and overwrote it.
+            if "รายละเอียด" in h or "รายการ" in h:
                 desc = val
+            elif "ค่าใช้จ่าย" in h:
+                amount_val = clean_numeric(val)
             elif "หมวดหมู่" in h:
                 cat = val if val else "อื่นๆ"
             elif "วันที่" in h:
