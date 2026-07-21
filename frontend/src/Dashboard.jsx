@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts'
+import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts'
 import {
   RefreshCw, Plus, Users, TrendingDown, TrendingUp, Wallet,
   ChevronDown, PieChart as PieChartIcon, Receipt, Bot,
@@ -23,6 +23,19 @@ const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-2 focus-visibl
 // scripts/validate_palette.js (CVD-safe adjacent-pair contrast) — swapped in for
 // the previous ad-hoc hex list, which failed the lightness/chroma checks.
 const COLORS = ['#3987e5', '#199e70', '#c98500', '#008300', '#9085e9', '#e66767', '#d55181', '#d95926']
+
+// Thai month names (as they appear in the sheet headers) -> short axis labels
+const THAI_MONTH_ABBR = {
+  'มกราคม': 'ม.ค.', 'กุมภาพันธ์': 'ก.พ.', 'มีนาคม': 'มี.ค.', 'เมษายน': 'เม.ย.',
+  'พฤษภาคม': 'พ.ค.', 'มิถุนายน': 'มิ.ย.', 'กรกฎาคม': 'ก.ค.', 'สิงหาคม': 'ส.ค.',
+  'กันยายน': 'ก.ย.', 'ตุลาคม': 'ต.ค.', 'พฤศจิกายน': 'พ.ย.', 'ธันวาคม': 'ธ.ค.'
+}
+const abbreviateThaiMonth = (name) => {
+  // Combined columns like "กุมภาพันธ์-มีนาคม" abbreviate each part: "ก.พ.-มี.ค."
+  const parts = name.split('-').map(p => THAI_MONTH_ABBR[p.trim()] || p.trim())
+  const joined = parts.join('-')
+  return joined.length > 12 ? joined.slice(0, 11) + '…' : joined
+}
 
 const Dashboard = ({ onAuthError }) => {
   const [activeTab, setActiveTab] = useState('overview')
@@ -367,7 +380,7 @@ const Dashboard = ({ onAuthError }) => {
                   </span>
                   <span className="text-sm font-bold">{data.total_collected_items} รายการ</span>
                 </div>
-                <div className="w-full h-3 bg-secondary/20 rounded-full overflow-hidden">
+                <div className="w-full h-2.5 bg-secondary/15 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-gradient-to-r from-primary to-secondary rounded-full transition-all duration-500"
                     style={{
@@ -713,13 +726,52 @@ const Dashboard = ({ onAuthError }) => {
                             </div>
                             {yearData.monthly_data && Object.keys(yearData.monthly_data).length > 0 && (
                               <div className="space-y-2">
-                                <p className="text-sm font-semibold text-muted-foreground">รายเดือน</p>
-                                {Object.entries(yearData.monthly_data).map(([month, amount]) => (
-                                  <div key={month} className="flex items-center justify-between p-2 rounded-lg bg-secondary/5 border border-border">
-                                    <span className="text-sm">{month}</span>
-                                    <span className="text-sm font-bold text-secondary">{(amount || 0).toLocaleString()} ฿</span>
-                                  </div>
-                                ))}
+                                <p className="text-sm font-semibold text-muted-foreground">ยอดเก็บรายเดือน</p>
+                                <div className="h-44">
+                                  <ResponsiveContainer width="100%" height="100%">
+                                    <BarChart
+                                      data={Object.entries(yearData.monthly_data).map(([month, amount]) => ({
+                                        month: abbreviateThaiMonth(month),
+                                        fullMonth: month,
+                                        amount: amount || 0,
+                                      }))}
+                                      margin={{ top: 4, right: 4, bottom: 0, left: 4 }}
+                                    >
+                                      <CartesianGrid vertical={false} stroke="rgba(45,212,191,0.08)" />
+                                      <XAxis
+                                        dataKey="month"
+                                        tick={{ fill: '#94a3b8', fontSize: 10 }}
+                                        axisLine={{ stroke: 'rgba(45,212,191,0.2)' }}
+                                        tickLine={false}
+                                        interval={0}
+                                        angle={-38}
+                                        textAnchor="end"
+                                        height={42}
+                                      />
+                                      <YAxis
+                                        tick={{ fill: '#94a3b8', fontSize: 10 }}
+                                        axisLine={false}
+                                        tickLine={false}
+                                        width={42}
+                                        tickFormatter={(v) => v.toLocaleString()}
+                                      />
+                                      <Tooltip
+                                        cursor={{ fill: 'rgba(45,212,191,0.08)' }}
+                                        contentStyle={{
+                                          backgroundColor: '#062218',
+                                          border: '1px solid rgba(45,212,191,0.2)',
+                                          borderRadius: '10px',
+                                          fontSize: '12px'
+                                        }}
+                                        itemStyle={{ color: '#2dd4bf' }}
+                                        labelStyle={{ color: '#e8f4ef' }}
+                                        labelFormatter={(_, payload) => payload?.[0]?.payload?.fullMonth || ''}
+                                        formatter={(value) => [`${(value || 0).toLocaleString()} ฿`, 'เก็บได้']}
+                                      />
+                                      <Bar dataKey="amount" fill="#2dd4bf" radius={[4, 4, 0, 0]} maxBarSize={28} isAnimationActive={false} />
+                                    </BarChart>
+                                  </ResponsiveContainer>
+                                </div>
                               </div>
                             )}
                           </div>

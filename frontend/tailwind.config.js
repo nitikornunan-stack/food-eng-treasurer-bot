@@ -34,7 +34,7 @@ export default {
           DEFAULT: '#062218',
           foreground: '#e8f4ef',
         },
-        border: 'rgba(45,212,191,0.2)',
+        border: 'rgba(45,212,191,0.14)',
         ring: '#ff8c00',
         input: 'rgba(45,212,191,0.2)',
         accent: '#ff8c00',
