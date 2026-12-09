@@ -16,8 +16,20 @@ NUMBER = "000001"
 UNAVAILABLE = "พื้นที่เก็บบัญชีจำลองไม่พร้อม กรุณาลองอีกครั้ง"
 
 
+def add_pilot_students(data):
+    students = (
+        ("000002", "นักศึกษาทดลอง ภาคสนาม"),
+        ("000003", "นักศึกษาทดสอบ อัตโนมัติ"),
+    )
+    for year, amounts in (("ปี1", ["50", "0", "50"]), ("ปี2", ["0", "0"])):
+        rows = data["worksheets"][year]["rows"]
+        enrolled = {row[0] for row in rows if row}
+        rows.extend([number, name, "ปกติ", *amounts] for number, name in students if number not in enrolled)
+    return data
+
+
 def seed():
-    return {
+    return add_pilot_students({
         "worksheets": {
             "ปี1": {"id": 1, "rows": [
                 ["รหัส", "ชื่อ", "สถานะ", "กันยายน", "ตุลาคม", "รวม"],
@@ -33,7 +45,7 @@ def seed():
             ]},
         },
         "markers": [],
-    }
+    })
 
 
 class Worksheet:
@@ -76,7 +88,7 @@ class StagingWorkbook:
                         return seed()
                 if response.status_code != 200:
                     raise HTTPException(503, UNAVAILABLE)
-                return response.json()
+                return add_pilot_students(response.json())
         except (requests.RequestException, ValueError) as exc:
             raise HTTPException(503, UNAVAILABLE) from exc
 

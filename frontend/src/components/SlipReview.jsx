@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { slipDraft } from '../lib/slipDraft'
 import { AuthError } from '../lib/api'
 
 const receiptDate = new Intl.DateTimeFormat('th-TH', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Bangkok',
 })
+const isStaging = import.meta.env.VITE_STAGING === '1'
 
 function dateLabel(value) {
   const timestamp = /^\d{4}-\d{2}-\d{2}T/.test(value) ? Date.parse(value) : NaN
@@ -24,6 +25,7 @@ export default function SlipReview({request, data, onAuthError, onSaved}) {
   const [issueName,setIssueName] = useState('')
   const [issueId,setIssueId] = useState('')
   const [code,setCode] = useState('')
+  const reviewStartedAt = useRef(null)
   useEffect(()=>()=>{if(image)URL.revokeObjectURL(image)},[image])
   const [verified,setVerified] = useState(false)
   const student = data.students.find(s=>String(s.id)===form.id)
@@ -54,6 +56,7 @@ export default function SlipReview({request, data, onAuthError, onSaved}) {
   }
 
   function openSlip(row) {
+    if (isStaging) reviewStartedAt.current = performance.now()
     const draft = slipDraft(row, data.students)
     setForm(draft); setItem(row); setMessage(''); setPreview(null); setVerified(false)
     setImage(''); setImageError(''); setReturnNote('')
@@ -112,9 +115,15 @@ export default function SlipReview({request, data, onAuthError, onSaved}) {
       setPreview(null);setVerified(false)
       const result = await review(item,form,student,approval)
       if(result.success) {
+        let message = 'ลงบัญชีและเก็บเลขธุรกรรมแล้ว'
+        if (isStaging && reviewStartedAt.current !== null) {
+          const elapsed = performance.now() - reviewStartedAt.current
+          const seconds = (elapsed / 1000).toFixed(1)
+          message += ` · จากเปิดสลิปถึงลงบัญชี ${seconds} วินาที`
+        }
         setItems(current=>current.filter(row=>row.id!==item.id))
         setItem(null); setImage(''); setPreview(null); onSaved()
-        setMessage('ลงบัญชีและเก็บเลขธุรกรรมแล้ว')
+        setMessage(message)
       }
       else setPreview(result)
     })
