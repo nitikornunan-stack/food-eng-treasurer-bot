@@ -1,0 +1,136 @@
+import React, {useRef, useState} from 'react'
+import { BookOpen, ReceiptText, Upload } from 'lucide-react'
+import { API_BASE } from '../lib/api'
+
+const example = {paid:150, due:250, periods:[
+  {year:'ปี1',column:4,month:'สิงหาคม',paid:100,due:0},
+  {year:'ปี1',column:5,month:'กันยายน',paid:50,due:50},
+  {year:'ปี1',column:6,month:'ตุลาคม',paid:0,due:100},
+  {year:'ปี2',column:4,month:'มิถุนายน',paid:0,due:100},
+]}
+const baht = value=>Number(value).toLocaleString('th-TH',{maximumFractionDigits:2})
+const periodKey = p=>p.year+'-'+p.column
+const isFilePreview = window.location.protocol === 'file:'
+async function call(path,body) {
+  let response
+  try {
+    response = await fetch(API_BASE+'/api/student/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+  } catch {
+    throw new Error('ติดต่อระบบบัญชีไม่ได้ กรุณาลองอีกครั้ง')
+  }
+  if(response.status===404) throw new Error('เซิร์ฟเวอร์ยังไม่เปิดบริการบัญชีนักศึกษา')
+  const result = await response.json().catch(()=>null)
+  if(!response.ok || !result) throw new Error(typeof result?.detail==='string'?result.detail:'ระบบบัญชีตอบกลับผิดปกติ กรุณาลองอีกครั้ง')
+  return result
+}
+async function readImage(file) {
+  if(!file || !['image/png','image/jpeg'].includes(file.type) || file.size>2097152) throw new Error('เลือกภาพ JPG หรือ PNG ขนาดไม่เกิน 2 MB')
+  return new Promise((resolve,reject)=>{
+    const reader = new FileReader()
+    reader.onload=()=>resolve(reader.result.split(',')[1])
+    reader.onerror=()=>reject(new Error('อ่านไฟล์ไม่ได้'))
+    reader.readAsDataURL(file)
+  })
+}
+
+export default function StudentPortal() {
+  const [demo,setDemo]=useState(false)
+  const [identity,setIdentity]=useState({name:'',student_id:'',code:''})
+  const [account,setAccount]=useState(null)
+  const [selected,setSelected]=useState({})
+  const [amount,setAmount]=useState('')
+  const [reference,setReference]=useState('')
+  const [file,setFile]=useState(null)
+  const receiptInput=useRef(null)
+  const [ticket,setTicket]=useState('')
+  const [error,setError]=useState('')
+  const [busy,setBusy]=useState(false)
+  const total=Object.values(selected).reduce((s,v)=>s+Math.round(Number(v)*100),0)/100
+  async function run(fn) {
+    setError('');setBusy(true)
+    try {await fn()} catch(e){setError(e.message)} finally{setBusy(false)}
+  }
+  function update(parts) {
+    setSelected(parts)
+    setAmount(String(Object.values(parts).reduce((s,v)=>s+Math.round(Number(v)*100),0)/100))
+  }
+  function submit(e) {
+    e.preventDefault()
+    run(async()=>{
+      if(!Object.keys(selected).length || total<=0 || Math.round(total*100)!==Math.round(Number(amount)*100))
+        throw new Error('ยอดแบ่งรายงวดต้องรวมเท่ากับยอดในสลิป')
+      const parts=account.periods.filter(p=>periodKey(p) in selected).map(p=>({year:p.year,column:p.column,month:p.month,amount:Number(selected[periodKey(p)])}))
+      const image=await readImage(file)
+      const result=demo ? {receipt:'DEMO-001'} : await call('submit',{...identity,amount:Number(amount),parts,image,reference:reference.trim()})
+      setTicket(result.receipt);setFile(null)
+    })
+  }
+  function reset() { setAccount(null);setIdentity({name:'',student_id:'',code:''});setFile(null);setTicket('');setDemo(false);setSelected({});setAmount('');setReference('');setError('') }
+  function openExample() {
+    setDemo(true)
+    setIdentity({name:'นักศึกษาตัวอย่าง',student_id:'000001',code:''})
+    setAccount(example)
+    setError('')
+  }
+  return <main className="student-shell">
+    <header className="mast"><div><BookOpen size={20}/> กองกลางวิศวกรรมอาหาร</div>{account&&<button disabled={busy} className="btn" onClick={reset}>ออกจากหน้ารายคน</button>}</header>
+    <section className="student-content"><h1>แจ้งชำระเงินรายเดือน</h1>
+    {demo&&<p className="demo-note">โหมดตัวอย่าง · ใช้ภาพทดสอบ ระบบไม่ส่งไฟล์ออกจากเครื่อง</p>}
+    {!account && isFilePreview ? <section className="student-card">
+      <h2>ลองดูยอดนักศึกษา</h2>
+      <p>พรีวิวนี้ใช้บัญชีตัวอย่าง ดูยอดและลองแนบสลิปได้โดยไม่ต้องกรอกข้อมูลจริง</p>
+      <button type="button" className="btn btn--primary" onClick={openExample}>ดูยอดตัวอย่าง</button>
+    </section> : !account ? <form className="student-card" onSubmit={e=>{e.preventDefault();run(async()=>setAccount(await call('balance',identity)))}}>
+      <h2>ดูบัญชีของฉัน</h2>
+      <label>ชื่อและนามสกุล<input required value={identity.name} onChange={e=>setIdentity({...identity,name:e.target.value})}/></label>
+      <label>รหัสนักศึกษา<input required pattern="[0-9]{6,16}" inputMode="numeric" value={identity.student_id} onChange={e=>setIdentity({...identity,student_id:e.target.value})}/></label>
+      <label>รหัสเข้าดูจากเหรัญญิก<input required type="password" value={identity.code} onChange={e=>setIdentity({...identity,code:e.target.value})}/></label>
+      <button className="btn btn--primary" disabled={busy}>ดูยอดของฉัน</button>
+      <button type="button" className="btn" disabled={busy} onClick={openExample}>ทดลองด้วยข้อมูลตัวอย่าง</button>
+    </form> : <>
+      <p>{identity.name} · {identity.student_id}</p>
+      <div className="student-totals"><div>จ่ายแล้ว<strong>{baht(account.paid)} บาท</strong></div><div>ยอดที่ยังต้องชำระ<strong>{baht(account.due)} บาท</strong></div></div>
+      {ticket ? <div className="student-card" role="status"><ReceiptText/><h2>ส่งรายการแล้ว · รอเหรัญญิกตรวจ</h2><p>เลขรับรายการ {ticket}</p>
+        {account.periods.filter(p=>periodKey(p) in selected).map(p=><p key={periodKey(p)}>{p.year} · {p.month} · {baht(selected[periodKey(p)])} บาท</p>)}
+        <strong>รวม {baht(total)} บาท</strong><p>ยอดชำระจะปรับเมื่อเหรัญญิกยืนยันเงินเข้า</p></div> :
+      <form className="student-card" onChange={()=>setError('')} onSubmit={submit}><fieldset disabled={busy}><legend>เลือกเดือนที่ต้องการจ่าย</legend>
+      <p>เลือกได้หลายเดือน ข้ามปี หรือแบ่งจ่ายบางส่วน</p>
+      {account.periods.map(p=>{const k=periodKey(p);return <div className="period" key={k}>
+        <label><input type="checkbox" disabled={!p.due} checked={k in selected} onChange={e=>{const next={...selected};if(e.target.checked)next[k]=p.due;else delete next[k];update(next)}}/> {p.year} · {p.month}</label>
+        <small>จ่ายแล้ว {baht(p.paid)} · เหลือ {baht(p.due)} บาท</small>
+        {k in selected && <label>ยอดลงงวด {p.month}<input type="number" required min=".01" max={p.due} step=".01" value={selected[k]} onChange={e=>update({...selected,[k]:e.target.value})}/></label>}
+      </div>})}
+      <p>รวมงวดที่เลือก <strong>{baht(total)} บาท</strong></p>
+      <label>ยอดโอนตามสลิป (บาท)<input type="number" min=".01" step=".01" required value={amount} onChange={e=>setAmount(e.target.value)}/></label>
+      <label>เลขอ้างอิงธุรกรรม (ถ้าเห็นในสลิป)<input maxLength={120} value={reference} onChange={e=>setReference(e.target.value)}/></label>
+      <div className="slip-upload">
+        <div className="slip-upload-row">
+          <input
+            ref={receiptInput}
+            id="student-receipt"
+            className="sr-only"
+            type="file"
+            tabIndex={-1}
+            required
+            accept="image/jpeg,image/png"
+            aria-label="ไฟล์สลิป"
+            aria-describedby="receipt-format"
+            onChange={e=>setFile(e.target.files[0] || null)}
+          />
+          <button
+            type="button"
+            className="btn slip-upload-button"
+            aria-describedby="receipt-format"
+            onClick={()=>receiptInput.current.click()}
+          >
+            <Upload size={17} aria-hidden="true"/>
+            {file ? 'เปลี่ยนไฟล์สลิป' : 'แนบสลิป'}
+          </button>
+          <small id="receipt-format">JPG หรือ PNG · ไม่เกิน 2 MB</small>
+        </div>
+        <p className="slip-file-name" aria-live="polite">{file?.name}</p>
+      </div>
+      <button className="btn btn--primary" disabled={!total||busy}>{busy?'กำลังส่ง…':'ส่งให้เหรัญญิกตรวจ'}</button></fieldset></form>}
+    </>}
+    {error&&<p role="alert">{error}</p>}</section></main>
+}

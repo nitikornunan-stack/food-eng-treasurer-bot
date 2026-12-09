@@ -8,41 +8,41 @@ export default {
   theme: {
     extend: {
       colors: {
-        background: '#021510',
-        foreground: '#e8f4ef',
+        background: 'var(--bg)',
+        foreground: 'var(--ink)',
         primary: {
-          DEFAULT: '#ff8c00',
-          foreground: '#000000',
+          DEFAULT: 'var(--accent)',
+          foreground: 'var(--on-accent)',
         },
         secondary: {
-          DEFAULT: '#2dd4bf',
-          foreground: '#000000',
+          DEFAULT: 'var(--accent-ink)',
+          foreground: 'var(--on-accent)',
         },
         destructive: {
-          DEFAULT: '#ff6b6b',
-          foreground: '#000000',
+          DEFAULT: 'var(--danger)',
+          foreground: 'var(--on-accent)',
         },
         success: {
-          DEFAULT: '#22c55e',
-          foreground: '#000000',
+          DEFAULT: 'var(--positive)',
+          foreground: 'var(--on-accent)',
         },
         muted: {
-          DEFAULT: '#062218',
-          foreground: '#94a3b8',
+          DEFAULT: 'var(--surface-2)',
+          foreground: 'var(--muted)',
         },
         card: {
-          DEFAULT: '#062218',
-          foreground: '#e8f4ef',
+          DEFAULT: 'var(--surface)',
+          foreground: 'var(--ink)',
         },
-        border: 'rgba(45,212,191,0.14)',
-        ring: '#ff8c00',
-        input: 'rgba(45,212,191,0.2)',
-        accent: '#ff8c00',
-        'accent-foreground': '#000000',
-        'ring-offset-background': '#021510',
+        border: 'var(--line)',
+        ring: 'var(--accent)',
+        input: 'var(--line-strong)',
+        accent: 'var(--accent)',
+        'accent-foreground': 'var(--on-accent)',
+        'ring-offset-background': 'var(--bg)',
       },
       fontFamily: {
-        sans: ['Kanit', 'Noto Sans Thai', 'Segoe UI', 'Roboto', 'sans-serif'],
+        sans: ['Anuphan', 'Segoe UI', 'Roboto', 'sans-serif'],
       },
       borderRadius: {
         lg: '1rem',

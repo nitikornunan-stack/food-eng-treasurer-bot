@@ -6,15 +6,22 @@ import hmac
 import hashlib
 import base64
 import threading
+import slip_review as review
+import student_portal as portal
+from fastapi.responses import Response
+from receipt_storage import checked_image, configured_receipts
 from collections import deque
 from datetime import datetime
 import pytz
 from typing import Optional
 from fastapi import FastAPI, Request, HTTPException, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, field_validator, ValidationError
+from starlette.concurrency import run_in_threadpool
+from gspread.exceptions import APIError, WorksheetNotFound
+from requests.exceptions import RequestException
+from ledger import field_for, footer_index, expense_requests, LedgerLayoutError
+from pydantic import Field, BaseModel, field_validator, ValidationError
 import gspread
-from gspread.exceptions import WorksheetNotFound
 from google.oauth2.service_account import Credentials
 from google import genai
 from google.genai import types
@@ -73,7 +80,7 @@ handler = WebhookHandler(LINE_CHANNEL_SECRET)
 # endpoint. Sessions are stateless HMAC-signed tokens (not stored server-side), so
 # logins survive Render restarts/redeploys instead of being invalidated every time.
 DASHBOARD_PASSWORD = os.getenv('DASHBOARD_PASSWORD')
-SESSION_SECRET = os.getenv('SESSION_SECRET') or LINE_CHANNEL_SECRET or 'dev-only-insecure-secret'
+SESSION_SECRET = os.getenv('SESSION_SECRET') or LINE_CHANNEL_SECRET or None
 SESSION_TTL_SECONDS = 7 * 24 * 60 * 60  # 7 days
 
 def create_session_token() -> str:
@@ -99,7 +106,7 @@ def verify_session_token(token: str) -> bool:
     return time.time() < expires_at
 
 async def require_dashboard_auth(authorization: str = Header(None)):
-    if not DASHBOARD_PASSWORD:
+    if not DASHBOARD_PASSWORD or not SESSION_SECRET:
         # No password configured — fail closed rather than silently leaving the API open.
         raise HTTPException(status_code=503, detail="Dashboard auth is not configured (DASHBOARD_PASSWORD missing)")
     if not authorization or not authorization.startswith("Bearer "):
@@ -164,25 +171,6 @@ THAI_MONTH_FULL_TO_ABBR = {
 # "which year" field, so every tab must be checked instead of assuming one fixed tab)
 STUDENT_TABS = ["ปี1", "ปี2", "ปี3", "ปี4"]
 
-# In-memory idempotency guard: LINE retries webhook delivery if we don't ack fast enough,
-# which would otherwise double-credit the same slip. Bounded so it can't grow unbounded.
-_processed_message_ids = set()
-_processed_message_order = deque()
-_processed_lock = threading.Lock()
-_MAX_PROCESSED_IDS = 2000
-
-def mark_processed(message_id: str) -> bool:
-    """Returns True the first time a message_id is seen, False on any repeat (duplicate webhook)."""
-    with _processed_lock:
-        if message_id in _processed_message_ids:
-            return False
-        _processed_message_ids.add(message_id)
-        _processed_message_order.append(message_id)
-        if len(_processed_message_order) > _MAX_PROCESSED_IDS:
-            oldest = _processed_message_order.popleft()
-            _processed_message_ids.discard(oldest)
-        return True
-
 # Serializes read-modify-write access to the Google Sheet so two slips arriving close
 # together can't both read the same stale cell value and clobber each other's update.
 _sheet_write_lock = threading.Lock()
@@ -191,6 +179,7 @@ _sheet_write_lock = threading.Lock()
 scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
 creds = Credentials.from_service_account_file(GOOGLE_SERVICE_ACCOUNT_FILE, scopes=scopes)
 gc = gspread.authorize(creds)
+gc.http_client.set_timeout((5, 20))
 sheet = gc.open_by_key(SPREADSHEET_ID)
 
 # Gemini Client
@@ -221,23 +210,8 @@ def detect_image_mime_type(image_bytes: bytes) -> str:
     return 'image/jpeg'
 
 def clean_person_name(name: str) -> str:
-    cleaned = re.sub(r'(นาย|นางสาว|น\.ส\.|ด\.ช\.|ด\.ญ\.)\s*', '', name or '')
+    cleaned = re.sub(r'^(นาย|นางสาว|น\.ส\.|ด\.ช\.|ด\.ญ\.)\s*', '', name or '')
     return re.sub(r'\s+', ' ', cleaned).strip()
-
-def names_match(clean_target_name: str, db_name: str) -> bool:
-    """Exact or substring match only. The old version also matched on the first 6
-    characters or on 2+ shared name tokens, which was loose enough to credit the
-    wrong classmate when names were similar — removed in favor of flagging as
-    ambiguous instead of guessing."""
-    if not clean_target_name or not db_name:
-        return False
-    if clean_target_name == db_name:
-        return True
-    return clean_target_name in db_name or db_name in clean_target_name
-
-def first_name_token(name: str) -> str:
-    parts = name.split()
-    return parts[0] if parts else ""
 
 def find_column_for_month(header_row, expected_config, month_str: str):
     """Best-effort match of the slip's Thai month text to a sheet column, so a
@@ -266,6 +240,7 @@ class SlipResult(BaseModel):
     amount: float
     date_time: str
     month: str
+    reference: Optional[str] = Field(default=None, max_length=120)
 
     @field_validator('amount', mode='before')
     @classmethod
@@ -287,7 +262,14 @@ class SlipResult(BaseModel):
 class ExpenseEntry(BaseModel):
     description: str
     category: str
-    amount: float
+    amount: float = Field(gt=0, allow_inf_nan=False)
+
+    @field_validator("description", "category")
+    @classmethod
+    def nonblank(cls, value):
+        if not value.strip():
+            raise ValueError("กรุณากรอกข้อความ")
+        return value.strip()
 
 class NudgeStudentRequest(BaseModel):
     student_name: str
@@ -296,7 +278,7 @@ class AIChatRequest(BaseModel):
     message: str
 
 class StartingCashRequest(BaseModel):
-    amount: float
+    amount: float = Field(ge=0, allow_inf_nan=False)
 
 class LoginRequest(BaseModel):
     password: str
@@ -310,6 +292,7 @@ def analyze_slip_with_gemini(image_bytes: bytes) -> SlipResult:
     อ่านสลิปโอนเงินนี้ แล้วส่งผลลัพธ์กลับมาในรูปแบบ JSON เท่านั้น (ห้ามมีคำอื่น)
     - sender_name: ชื่อ-นามสกุลของผู้โอน (ภาษาไทย)
     - amount: จำนวนเงินที่โอน (ตัวเลขทศนิยม)
+    - reference: เลขอ้างอิงธุรกรรมตามภาพ เก็บเลขศูนย์นำหน้า ถ้าไม่มีหรืออ่านไม่ชัดให้เป็น null ห้ามเดา ห้ามใช้เลขบัญชีหรือเบอร์โทร
     - date_time: วันเวลาที่โอน
     - month: เดือนไทยที่ผู้โอนจ่าย (เช่น มิถุนายน, กรกฎาคม)
     """
@@ -348,7 +331,7 @@ def _scan_all_tabs_for_name(clean_target_name: str, match_fn):
             if not row[1] or len(row[1].strip()) == 0:
                 continue
 
-            db_name = clean_person_name(row[1])
+            db_name = clean_person_name(row[1].split("\n")[0])
             if match_fn(db_name):
                 results.append((tab_name, worksheet, idx + 1, row, header_row, db_name))
     return results
@@ -360,17 +343,14 @@ def find_student_in_all_tabs(sender_name: str):
     ambiguity. Ambiguity is only real when *one* tab contains more than one row
     matching the name (two different classmates with similar names).
 
-    Returns (rows, matched_full_name) where rows is a list of
+    Returns a list of
     (tab_name, worksheet, row_to_update, student_record, header_row) in STUDENT_TABS
-    order, and matched_full_name is None for a normal exact/substring match, or the
-    resolved roster name when matched via the first-name-only fallback below (so the
-    caller can flag it for manual double-checking). Raises LookupError if it can't
-    safely resolve a single student."""
+    order. Incomplete or ambiguous names require manual review."""
     clean_target_name = clean_person_name(sender_name)
 
-    all_matches = _scan_all_tabs_for_name(
-        clean_target_name, lambda db_name: names_match(clean_target_name, db_name)
-    )
+    if not clean_target_name or len(clean_target_name.split()) < 2:
+        raise LookupError("ชื่อในสลิปไม่ครบ กรุณาให้เหรัญญิกตรวจสอบก่อนลงบัญชี")
+    all_matches = _scan_all_tabs_for_name(clean_target_name, lambda db_name: db_name == clean_target_name)
 
     # Group by tab to catch genuine within-tab ambiguity (two different classmates
     # both matching in the same tab), then flatten back out.
@@ -387,196 +367,12 @@ def find_student_in_all_tabs(sender_name: str):
 
     if all_matches:
         found = [(tab_name, worksheet, row_idx, row, header_row) for tab_name, worksheet, row_idx, row, header_row, _ in all_matches]
-        return found, None
-
-    # Fallback: Thai banking apps commonly mask part of the payer's surname with
-    # asterisks in the slip image itself, so Gemini only ever sees a fragment of it —
-    # an exact/substring match on the full name can legitimately fail for a real,
-    # registered student. Retry on first-name only, but only trust it when it
-    # resolves to exactly one student across the whole roster; otherwise this would
-    # reintroduce the same misattribution risk the loose matching removed earlier.
-    target_first = first_name_token(clean_target_name)
-    if target_first:
-        first_name_matches = _scan_all_tabs_for_name(
-            clean_target_name, lambda db_name: first_name_token(db_name) == target_first
-        )
-        by_identity = {}
-        for tab_name, worksheet, row_idx, row, header_row, db_name in first_name_matches:
-            by_identity.setdefault(db_name, []).append((tab_name, worksheet, row_idx, row, header_row))
-
-        if len(by_identity) == 1:
-            matched_name, rows = next(iter(by_identity.items()))
-            print(f"⚠️ First-name-only fallback matched '{sender_name}' -> '{matched_name}'")
-            found = [(tab_name, worksheet, row_idx, row, header_row) for tab_name, worksheet, row_idx, row, header_row in rows]
-            return found, matched_name
-
-        if len(by_identity) > 1:
-            names_list = ", ".join(by_identity.keys())
-            raise LookupError(
-                f"⚠️ ไม่พบชื่อ '{sender_name}' ที่ตรงกันเป๊ะ แต่พบชื่อต้นคล้ายกันหลายคน ({names_list}) "
-                f"กรุณาให้เหรัญญิกตรวจสอบและบันทึกยอดด้วยตนเอง"
-            )
+        return found
 
     raise LookupError(
         f"❓ ไม่พบชื่อ '{sender_name}' ในชีตปี1-ปี4 กรุณาตรวจสอบชื่อในสลิป หรือแจ้งเหรัญญิกให้เพิ่มชื่อในระบบ"
     )
 
-def fill_tab_fifo(worksheet, row_to_update, student_record, header_row, tab_name, month, remaining_money):
-    """Apply as much of remaining_money as needed to clear this tab's outstanding
-    columns (FIFO, oldest column first, with the slip's stated month prioritized),
-    then return what's left over for the next tab plus a summary of what changed."""
-    expected_config = dict(EXPECTED_AMOUNTS.get(tab_name, {}))
-
-    # For Year 3 and Year 4, analyze from actual sheet headers if config is empty.
-    # Stops one column short of the end: the last column is the student's own
-    # running-total column, not a payable month. Including it here (the original
-    # bug) let a large-enough payment FIFO past every month and overwrite that
-    # total cell with a raw number.
-    if not expected_config and tab_name in ["ปี3", "ปี4"]:
-        for col_idx in range(3, len(header_row) - 1):  # Start from column D (index 3)
-            expected_config[col_idx + 1] = 100  # +1 because header_row is 0-indexed but we use 1-indexed columns
-
-    # Track cells written during this call so the debt summary below reflects
-    # payments just made instead of the stale pre-write snapshot.
-    updated_cells = {}
-
-    def get_cell_value(col_idx):
-        if col_idx in updated_cells:
-            return updated_cells[col_idx]
-        current_value_str = student_record[col_idx - 1].strip() if col_idx <= len(student_record) else ""
-        if current_value_str:
-            cleaned_str = current_value_str.replace(',', '').replace('$', '').replace('฿', '').strip()
-            if cleaned_str.replace('.', '', 1).lstrip('-').isdigit():
-                return float(cleaned_str)
-        return 0.0
-
-    sorted_columns = sorted(expected_config.keys())
-    target_col = find_column_for_month(header_row, expected_config, month)
-    if target_col is not None and target_col in sorted_columns:
-        sorted_columns.remove(target_col)
-        sorted_columns.insert(0, target_col)
-
-    print(f"🔍 [{tab_name}] Processing columns in order: {sorted_columns} (month match: {target_col})")
-
-    filled_details = []
-    for col_idx in sorted_columns:
-        if remaining_money <= 0:
-            break
-
-        # Skip column 3 (status column) - NEVER touch it!
-        if col_idx == 3:
-            continue
-
-        max_expected = expected_config.get(col_idx, 100)
-        current_value = get_cell_value(col_idx)
-
-        if current_value < max_expected:
-            needed = round(max_expected - current_value, 2)
-            pay = round(min(remaining_money, needed), 2)
-            new_val = round(current_value + pay, 2)
-
-            worksheet.update_cell(row_to_update, col_idx, new_val)
-            updated_cells[col_idx] = new_val
-            remaining_money = round(remaining_money - pay, 2)
-
-            month_name = MONTH_NAMES.get(col_idx, f"คอลัมน์ {col_idx}")
-            status = "ครบแล้ว" if new_val >= max_expected else f"คงเหลืออีก {max_expected - new_val:.0f}"
-            filled_details.append(f"• [{tab_name}] {month_name} (คอลัมน์ {col_idx}): เติม {pay:.0f}฿ ({new_val:.0f}/{max_expected}฿ - {status})")
-
-            print(f"💸 [{tab_name}] Updated column {col_idx}: {current_value:.0f} → {new_val:.0f} (paid {pay:.0f}฿)")
-        else:
-            print(f"  ✓ [{tab_name}] Column {col_idx} already full ({current_value:.0f}/{max_expected}฿)")
-
-    remaining_debt = 0.0
-    for col_idx in sorted_columns:
-        if col_idx == 3:
-            continue
-        max_expected = expected_config.get(col_idx, 100)
-        current_value = get_cell_value(col_idx)
-        if current_value < max_expected:
-            remaining_debt += (max_expected - current_value)
-
-    # Keep the student's own running-total column (the sheet's last column) in
-    # sync with what was actually just paid. Nothing else in this codebase ever
-    # writes to that column, so if a row has no live SUM formula of its own it
-    # silently drifts out of sync with the month columns the moment a payment
-    # lands here — recompute and correct it every time instead of trusting it.
-    total_col_idx = len(header_row)  # 1-indexed position of the sheet's last column
-    true_total = round(sum(get_cell_value(c) for c in expected_config.keys()), 2)
-    current_total_col_value = get_cell_value(total_col_idx)
-    if abs(current_total_col_value - true_total) > 0.009:
-        worksheet.update_cell(row_to_update, total_col_idx, true_total)
-        print(f"🔧 [{tab_name}] Corrected running total column ({total_col_idx}): {current_total_col_value:.0f} → {true_total:.0f}")
-
-    return remaining_money, filled_details, remaining_debt
-
-def update_individual_income(sender_name: str, month: str, amount: float) -> str:
-    try:
-        tab_matches, matched_full_name = find_student_in_all_tabs(sender_name)
-    except LookupError as e:
-        return str(e)
-    except Exception as e:
-        print(f"❌ Error searching for student '{sender_name}': {str(e)}")
-        return f"❌ เกิดข้อผิดพลาดขณะค้นหาชื่อ: {str(e)}"
-
-    try:
-        display_name = matched_full_name if matched_full_name else sender_name
-        # Surfaced when the match came from the first-name-only fallback (surname
-        # masked/misread on the slip) so the treasurer can double-check before trusting it.
-        caveat = (
-            f"⚠️ หมายเหตุ: จับคู่จากชื่อต้นเท่านั้น (สลิประบุว่า '{sender_name}') "
-            f"กรุณาตรวจสอบว่าเป็นคนเดียวกับ '{matched_full_name}' จริง"
-            if matched_full_name else None
-        )
-
-        # 🌟 Smart FIFO Debt Clearance across academic years: clear the oldest year's
-        # outstanding dues first (ปี1 -> ปี2 -> ปี3 -> ปี4), carrying any leftover
-        # amount forward, the same way payments FIFO across months within one year.
-        remaining_money = round(amount, 2)
-        all_filled_details = []
-        total_remaining_debt = 0.0
-
-        print(f"🔍 Remaining money to distribute across {[t[0] for t in tab_matches]}: {remaining_money} ฿")
-
-        for tab_name, worksheet, row_to_update, student_record, header_row in tab_matches:
-            remaining_money, filled_details, remaining_debt = fill_tab_fifo(
-                worksheet, row_to_update, student_record, header_row, tab_name, month, remaining_money
-            )
-            all_filled_details.extend(filled_details)
-            total_remaining_debt += remaining_debt
-
-        if not all_filled_details:
-            msg = f"✅ {display_name} จ่ายครบทุกปีการศึกษาแล้ว! ยอดค้างทั้งหมด: 0 ฿ 🎉"
-            return f"{msg}\n{caveat}" if caveat else msg
-
-        response_lines = [
-            f"✅ บันทึกยอดของ {display_name} สำเร็จ!",
-            ""
-        ]
-        response_lines.extend(all_filled_details)
-        response_lines.append("")
-
-        if remaining_money > 0:
-            response_lines.append(f"💰 เงินเกิน: {remaining_money:.0f} ฿ (ถูกเก็บเป็นเงินทอน)")
-
-        if total_remaining_debt == 0:
-            response_lines.append("🎉 ยอดค้างทั้งหมดทุกปีการศึกษา: เคลียร์ครบแล้ว!")
-        else:
-            response_lines.append(f"📊 ยอดค้างทั้งหมดทุกปีการศึกษา: {total_remaining_debt:.0f} ฿")
-
-        if caveat:
-            response_lines.append("")
-            response_lines.append(caveat)
-
-        return "\n".join(response_lines)
-
-    except Exception as e:
-        print(f"❌ Error in update_individual_income: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        return f"❌ เกิดข้อผิดพลาด: {str(e)}"
-
-# ==========================
 # 4. API Endpoints
 # ==========================
 @app.get("/")
@@ -585,7 +381,7 @@ async def root():
 
 @app.post("/api/auth/login")
 async def login(request: LoginRequest):
-    if not DASHBOARD_PASSWORD:
+    if not DASHBOARD_PASSWORD or not SESSION_SECRET:
         raise HTTPException(status_code=503, detail="Dashboard auth is not configured (DASHBOARD_PASSWORD missing)")
     if not hmac.compare_digest(request.password, DASHBOARD_PASSWORD):
         raise HTTPException(status_code=401, detail="รหัสผ่านไม่ถูกต้อง")
@@ -600,7 +396,7 @@ async def line_webhook(request: Request, x_line_signature: str = Header(None)):
         raise HTTPException(status_code=400, detail="Missing signature")
     body = await request.body()
     try:
-        handler.handle(body.decode('utf-8'), x_line_signature)
+        await run_in_threadpool(handler.handle, body.decode('utf-8'), x_line_signature)
     except InvalidSignatureError:
         raise HTTPException(status_code=400, detail="Invalid signature")
     except UnicodeDecodeError:
@@ -611,12 +407,6 @@ async def line_webhook(request: Request, x_line_signature: str = Header(None)):
 def handle_image(event):
     message_id = event.message.id
     reply_token = event.reply_token
-
-    # LINE retries webhook delivery if we don't ack fast enough (Gemini + Sheets
-    # calls can exceed that window) — without this guard a retry double-credits the slip.
-    if not mark_processed(message_id):
-        print(f"⚠️ Skipping duplicate webhook delivery for message {message_id}")
-        return
 
     status_msg = None
     try:
@@ -630,12 +420,9 @@ def handle_image(event):
                 print(f"❌ Slip parsing failed: {parse_err}")
                 status_msg = "❌ อ่านข้อมูลจากสลิปไม่ได้ กรุณาถ่ายรูปให้ชัดเจนแล้วส่งใหม่อีกครั้งครับ"
             else:
-                print(f"🧠 Result: {result}")
-                # Serializes sheet read-modify-write so two slips arriving close
-                # together can't race on the same cell and silently drop an update.
                 with _sheet_write_lock:
-                    status_msg = update_individual_income(result.sender_name, result.month, result.amount)
-                print(f"📊 Status: {status_msg}")
+                    review.enqueue(sheet, image_bytes, result)
+                status_msg = "รับสลิปแล้ว เหรัญญิกจะตรวจยอดเงินเข้าก่อนลงบัญชี"
 
             messaging_api = MessagingApi(api_client)
             messaging_api.reply_message(
@@ -663,15 +450,12 @@ def handle_image(event):
             print(f"❌ Failed to send error reply: {str(reply_err)}")
 
 def get_realtime_data():
-    sheet = gc.open_by_key(SPREADSHEET_ID)
     expense_sheet = sheet.worksheet("รายจ่าย")
     
     # 1. ดึงข้อมูลรายจ่ายแบบสดๆ Real-time
-    expense_rows = expense_sheet.get_all_values()
+    expense_rows = expense_sheet.get_all_values(value_render_option="UNFORMATTED_VALUE", date_time_render_option="FORMATTED_STRING")
     headers_expense = [h.strip() for h in expense_rows[0]] if expense_rows else []
     
-    total_starting_funds = 0.0
-    total_expense = 0.0
     expenses_list = []
     category_map = {}
     
@@ -680,12 +464,12 @@ def get_realtime_data():
     col_d_idx = 3  # คอลัมน์ D (0-indexed)
     
     # ดึงค่าผลรวมจากบรรทัดสุดท้ายของชีตรายจ่าย
-    if len(expense_rows) > 1:
-        last_row = expense_rows[-1]
-        if len(last_row) > col_c_idx:
-            total_starting_funds = clean_numeric(last_row[col_c_idx])
-        if len(last_row) > col_d_idx:
-            total_expense = clean_numeric(last_row[col_d_idx])
+    footer = footer_index(expense_rows)
+    last_row = expense_rows[footer]
+    total_starting_funds = clean_numeric(last_row[col_c_idx])
+    total_expense = clean_numeric(last_row[col_d_idx])
+    starting_cash_formula = expense_sheet.acell(f"C{footer + 1}", value_render_option="FORMULA").value
+    starting_cash_editable = not str(starting_cash_formula).startswith("=")
 
     # วนลูปเก็บรายละเอียดค่าใช้จ่ายจริง (ข้ามหัวตารางและบรรทัดสรุปผลท้ายสุด)
     for row in expense_rows[1:-1]:
@@ -709,13 +493,13 @@ def get_realtime_data():
             # description was never captured (always rendered blank on the
             # dashboard) and the amount was only right because the real amount
             # column comes later and overwrote it.
-            if "รายละเอียด" in h or "รายการ" in h:
+            if field_for(h) == "description":
                 desc = val
-            elif "ค่าใช้จ่าย" in h:
+            elif field_for(h) == "amount":
                 amount_val = clean_numeric(val)
-            elif "หมวดหมู่" in h:
+            elif field_for(h) == "category":
                 cat = val if val else "อื่นๆ"
-            elif "วันที่" in h:
+            elif field_for(h) == "date":
                 date_str = val
 
         if amount_val > 0 or desc:
@@ -766,6 +550,7 @@ def get_realtime_data():
                 "students_count": 0,
                 "paid_count": 0,
                 "pending_count": 0,
+                "installments": [{"column": c, "month": headers[c-1]} for c in sorted(expected_config) if 4 <= c <= total_col_idx],
                 "monthly_data": {headers[col_idx]: 0.0 for col_idx in range(3, total_col_idx) if col_idx < len(headers)}
             }
 
@@ -795,6 +580,7 @@ def get_realtime_data():
                 # ตรวจสอบการจ่ายเงินรายเดือนของนักศึกษาคนนี้, คอลัมนัน index 3 ถึงก่อนคอลัมน์ยอดรวม)
                 individual_paid_items = 0
                 individual_expected_items = 0
+                due_columns = []
                 has_pending_month = False
                 total_shortage = 0.0
                 
@@ -802,10 +588,7 @@ def get_realtime_data():
                     col_1indexed = col_idx + 1
                     month_expected = expected_config.get(col_1indexed, 0)
                     
-                    if col_idx >= len(row):
-                        continue
-                    
-                    cell_val_str = str(row[col_idx]).strip()
+                    cell_val_str = str(row[col_idx]).strip() if col_idx < len(row) else ""
                     cell_val = clean_numeric(cell_val_str)
 
                     # รวมยอดรายเดือนจากค่าจริงในแถวนักศึกษาแต่ละคน (แทนแถวสรุปคงที่)
@@ -827,6 +610,7 @@ def get_realtime_data():
                         individual_paid_items += 1
                         total_paid_items += 1
                     else:
+                        due_columns.append(col_1indexed)
                         has_pending_month = True
                         total_shortage += (month_expected - cell_val)
                 
@@ -834,7 +618,10 @@ def get_realtime_data():
                 per_year_data[year_sheet_name]["total_collected"] += actual_total_paid
 
                 # ตัดสินสถานะภาพการค้างชำระกองกลาง
-                if not has_pending_month:
+                if individual_expected_items == 0:
+                    student_status = "not_due"
+                    student_status_text = "ไม่มีงวดที่ต้องชำระ"
+                elif not has_pending_month:
                     student_status = "paid"
                     student_status_text = "จ่ายครบแล้ว"
                     year_paid_count += 1
@@ -850,22 +637,26 @@ def get_realtime_data():
                     "amount_paid": actual_total_paid,
                     "status": student_status,
                     "status_text": student_status_text,
+                    "due_columns": due_columns,
                     "is_special": is_special_status
                 })
                 
             per_year_data[year_sheet_name]["students_count"] = year_active_students
             per_year_data[year_sheet_name]["paid_count"] = year_paid_count
+            per_year_data[year_sheet_name]["not_due_count"] = year_active_students - year_paid_count - year_pending_count
             per_year_data[year_sheet_name]["pending_count"] = year_pending_count
             per_year_data[year_sheet_name]["total_collected"] = round(per_year_data[year_sheet_name]["total_collected"], 2)
             per_year_data[year_sheet_name]["monthly_data"] = {
                 m: round(v, 2) for m, v in per_year_data[year_sheet_name]["monthly_data"].items()
             }
 
+        except WorksheetNotFound:
+            continue
         except Exception as sheet_err:
-            print(f"เกิดข้อผิดพลาดในการคำนวณชีต {year_sheet_name}: {sheet_err}")
+            raise RuntimeError(f"อ่านชีต {year_sheet_name} ไม่สำเร็จ") from sheet_err
             
     #คำนวณเงินคงเหลือหลักสุทธิให้ตรงกันเป๊ะ
-    net_cash = total_starting_funds - total_expense
+    net_cash = round(total_starting_funds - total_expense, 2)
     
     return {
         "total_collected_items": f"{total_paid_items} / {total_expected_items}", # ส่งไปแมปที่กล่องความคืบหน้าแทนหน่วยคน
@@ -875,122 +666,200 @@ def get_realtime_data():
         "expenses": expenses_list, # รายละเอียดประวัติค่าใช้จ่ายทั้งหมดส่งไปดึงขึ้นตารางเรียลไทม์
         "expense_chart_data": [{"name": k, "value": round(v, 2)} for k, v in category_map.items()], # ส่งไปวาดรูปวงกลมสัดส่วนค่าใช้จ่ายเรียลไทม์
         "starting_cash": total_starting_funds,
+        "starting_cash_editable": starting_cash_editable,
         "per_year_data": per_year_data,
         "expense_items_count": len(expenses_list) # อิงจำนวนรายการจากความยาวของอาร์เรย์จริงในกูเกิลชีต
     }
 
 @app.get("/api/dashboard/summary")
-async def get_dashboard_summary(_auth=Depends(require_dashboard_auth)):
+def get_dashboard_summary(_auth=Depends(require_dashboard_auth)):
     try:
         return get_realtime_data()
-        
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+    except LedgerLayoutError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (APIError, RequestException, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="อ่านข้อมูลจาก Google Sheets ไม่สำเร็จ") from exc
+
 
 @app.post("/api/expenses/add")
-async def add_expense(expense: ExpenseEntry, _auth=Depends(require_dashboard_auth)):
-    try:
-        expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
-        all_values = expense_sheet.get_all_values()
-        header_row = all_values[0] if all_values else []
-        print(f"🔍 Expense sheet header: {header_row}")
-        print(f"🔍 Number of columns in sheet: {len(header_row) if header_row else 0}")
-        print(f"🔍 Adding expense: description={expense.description}, category={expense.category}, amount={expense.amount}")
-        
-        # Prepare row with correct number of empty columns to match sheet structure
-        row_data = ["" for _ in range(len(header_row))]
-        
-        # Map fields based on header names (cleaned)
-        for col_idx, header in enumerate(header_row):
-            clean_header = header.strip()
-            if clean_header == "วันที่" or clean_header == "Date":
-                row_data[col_idx] = datetime.now(thailand_tz).strftime("%d/%m/%Y")
-            elif clean_header == "รายละเอียด" or clean_header == "Description":
-                row_data[col_idx] = expense.description
-            elif clean_header == "หมวดหมู่" or clean_header == "Category":
-                row_data[col_idx] = expense.category
-            elif "ค่าใช้จ่าย" in clean_header or "cost" in clean_header.lower():
-                row_data[col_idx] = expense.amount
-        
-        print(f"🔍 Appending row data: {row_data}")
-        expense_sheet.append_row(row_data)
-        
-        return {"success": True, "message": "เพิ่มรายการจ่ายสำเร็จ"}
-    except Exception as e:
-        print(f"❌ Error adding expense: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+def add_expense(expense: ExpenseEntry, _auth=Depends(require_dashboard_auth)):
+    with _sheet_write_lock:
+        try:
+            ws = sheet.worksheet(TAB_MAPPING["expenses"])
+            rows = ws.get_all_values(value_render_option="UNFORMATTED_VALUE")
+            formulas = ws.get_all_values(value_render_option="FORMULA")
+            metadata = sheet.fetch_sheet_metadata(params={
+                "fields": "sheets(properties(sheetId),tables(tableId,name,range,columnProperties(columnIndex,columnName)))"
+            })
+            tables = next(
+                (item.get("tables", []) for item in metadata["sheets"] if item["properties"]["sheetId"] == ws.id),
+                [],
+            )
+            entry = {**expense.model_dump(), "date": datetime.now(thailand_tz).strftime("%d/%m/%Y")}
+            requests = expense_requests(ws.id, rows, formulas, entry, tables)
+        except LedgerLayoutError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (APIError, RequestException) as exc:
+            raise HTTPException(status_code=503, detail="อ่านชีตสำหรับบันทึกรายจ่ายไม่สำเร็จ") from exc
+        try:
+            sheet.batch_update({"requests": requests})
+        except (APIError, RequestException) as exc:
+            raise HTTPException(
+                status_code=503, detail="ยังยืนยันการบันทึกไม่ได้ กรุณาตรวจรายการล่าสุดก่อนลองใหม่"
+            ) from exc
+    return {"success": True}
+
 
 @app.post("/api/line/nudge")
 async def nudge_student(request: NudgeStudentRequest, _auth=Depends(require_dashboard_auth)):
-    try:
-        # Get LINE Messaging API client
-        with ApiClient(line_config) as api_client:
-            messaging_api = MessagingApi(api_client)
-            
-            # Note: For this to work, you need the student's LINE user ID
-            # This is a placeholder - you would need a way to map student names to LINE user IDs
-            # For now, just log it
-            message = f"สวัสดี {request.student_name}!\nกรุณาโอนเงินกองกลางสาขาวิศวกรรมอาหารให้เรียบร้อยด้วยครับ 😊"
-            print(f"🔔 Would send LINE message to {request.student_name}: {message}")
-            
-            return {
-                "success": True, 
-                "message": "System ready for LINE nudging (requires user ID mapping)"
-            }
-    except Exception as e:
-        print(f"❌ Error nudging student: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+    raise HTTPException(status_code=501, detail="ยังไม่ได้เชื่อม LINE รายบุคคล")
+
 
 @app.post("/api/starting-cash/set")
-async def set_starting_cash(request: StartingCashRequest, _auth=Depends(require_dashboard_auth)):
+def set_starting_cash(request: StartingCashRequest, _auth=Depends(require_dashboard_auth)):
+    with _sheet_write_lock:
+        try:
+            ws = sheet.worksheet(TAB_MAPPING["expenses"])
+            index = footer_index(ws.get_all_values())
+            address = f"C{index + 1}"
+            value = ws.acell(address, value_render_option="FORMULA").value
+            if str(value).startswith("="):
+                raise HTTPException(status_code=409, detail="เงินตั้งต้นมาจากสูตร กรุณาแก้ข้อมูลต้นทางในชีต")
+            ws.update_acell(address, request.amount)
+        except LedgerLayoutError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (APIError, RequestException) as exc:
+            raise HTTPException(
+                status_code=503, detail="ยังยืนยันการบันทึกเงินตั้งต้นไม่ได้ กรุณาอัปเดตข้อมูลก่อนลองใหม่"
+            ) from exc
+    return {"success": True}
+
+
+@app.post("/api/student/issue")
+def issue_student_code(identity: portal.Identity, _auth=Depends(require_dashboard_auth)):
     try:
-        expense_sheet = sheet.worksheet(TAB_MAPPING["expenses"])
-        all_values = expense_sheet.get_all_values()
-        header_row = all_values[0] if all_values else []
-        
-        # Find if there's already a starting cash row
-        found_row = -1
-        for idx, row in enumerate(all_values):
-            if idx == 0:
-                continue  # Skip header
-            desc = str(row[0] if len(row) > 0 else "").strip()
-            if "เงินเริ่มต้น" in desc or "เริ่มต้น" in desc:
-                found_row = idx + 1  # Convert to 1-indexed
-                break
-        
-        # Prepare row data
-        row_data = ["" for _ in range(len(header_row))]
-        for col_idx, header in enumerate(header_row):
-            clean_header = header.strip()
-            if clean_header == "วันที่" or clean_header == "Date":
-                row_data[col_idx] = datetime.now(thailand_tz).strftime("%d/%m/%Y")
-            elif clean_header == "รายละเอียด" or clean_header == "Description":
-                row_data[col_idx] = "เงินเริ่มต้นในคลัง"
-            elif clean_header == "หมวดหมู่" or clean_header == "Category":
-                row_data[col_idx] = "เงินทุน"
-            elif "ค่าใช้จ่าย" in clean_header or "cost" in clean_header.lower():
-                row_data[col_idx] = request.amount
-        
-        if found_row != -1:
-            # Update existing row
-            expense_sheet.update(f"A{found_row}:{chr(64 + len(header_row))}{found_row}", [row_data])
-        else:
-            # Append new row
-            expense_sheet.append_row(row_data)
-        
-        return {"success": True, "message": "บันทึกเงินเริ่มต้นสำเร็จ"}
-    except Exception as e:
-        print(f"❌ Error setting starting cash: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+        portal.verified_rows(find_student_in_all_tabs(identity.name),identity.student_id)
+    except LookupError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"code": portal.issue(SESSION_SECRET, identity)}
+
+
+@app.post("/api/student/balance")
+def student_balance(identity: portal.Access):
+    portal.verify(SESSION_SECRET, identity)
+    try:
+        return portal.account(portal.verified_rows(find_student_in_all_tabs(identity.name),identity.student_id), EXPECTED_AMOUNTS)
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/student/submit")
+def student_submit(body: portal.Submission):
+    portal.verify(SESSION_SECRET, body)
+    with _sheet_write_lock:
+        try:
+            matches = portal.verified_rows(find_student_in_all_tabs(body.name),body.student_id)
+            parts = [p.model_dump() for p in body.parts]
+            raw = portal.decode_image(body.image)
+            key = hashlib.sha256(raw).hexdigest()
+            storage = configured_receipts()
+            ws = review.queue(sheet, True)
+            declaration = json.dumps({"student":body.name,"student_id":body.student_id,"parts":parts}, ensure_ascii=False)
+            rows = ws.get_all_values()
+            existing = next((r for r in rows if r and r[0]==key),None)
+            if existing:
+                if len(existing)>13 and existing[13]==declaration:
+                    return {"receipt":key[:12],"status":existing[1]}
+                raise ValueError("มีภาพสลิปนี้อยู่แล้ว กรุณาติดต่อเหรัญญิก")
+            portal.validate(parts, portal.account(matches, EXPECTED_AMOUNTS)["periods"], body.amount)
+            storage.put(key, raw)
+            values = [key,"pending",body.name,body.amount,datetime.now(thailand_tz).isoformat(),"ผู้ชำระเลือกงวด",
+                      "","","","","","",body.reference.strip(),declaration]
+            sheet.batch_update({"requests":[review.marker("receipt_",key,ws.id),
+                review.write(ws.id,0,12,review.HEADER[12:]),
+                {"appendCells":{"sheetId":ws.id,"rows":review.write(ws.id,0,0,values)["updateCells"]["rows"],
+                                "fields":"userEnteredValue"}}]})
+            return {"receipt":key[:12],"status":"pending"}
+        except (LookupError, ValueError) as exc:
+            raise HTTPException(409,str(exc)) from exc
+
+
+@app.get("/api/student/receipt/{key}")
+def student_receipt(key: str, _auth=Depends(require_dashboard_auth)):
+    if not re.fullmatch("[0-9a-f]{64}",key):
+        raise HTTPException(404)
+    image, mime = checked_image(configured_receipts(), key)
+    return Response(content=image, media_type=mime,
+                    headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
+
+
+class ReviewChoice(BaseModel):
+    student: str
+    year: str
+    column: int
+    amount: float = Field(gt=0, le=1000000, allow_inf_nan=False)
+    reference: str = Field(min_length=1, max_length=120)
+    approval: str = ""
+
+
+@app.get("/api/slips")
+def pending_slips(_auth=Depends(require_dashboard_auth)):
+    ws = review.queue(sheet)
+    return [{"id": r[0], "payer": r[2], "amount": r[3], "date": r[4], "month": r[5],
+             "reference": r[12] if len(r) > 12 else "", "declaration": json.loads(r[13]) if len(r)>13 and r[13] else None}
+            for r in (ws.get_all_values()[1:] if ws else []) if len(r) >= 6 and r[1] == "pending"]
+
+
+@app.post("/api/slips/{key}/review")
+def review_slip(key: str, choice: ReviewChoice, _auth=Depends(require_dashboard_auth)):
+    with _sheet_write_lock:
+        try:
+            ws = review.queue(sheet)
+            rows = ws.get_all_values() if ws else []
+            idx = next((i for i, r in enumerate(rows) if r and r[0] == key), None)
+            if idx is None or rows[idx][1] != "pending":
+                raise ValueError("รายการนี้ไม่อยู่ในคิวรอตรวจแล้ว")
+            reference = "".join(choice.reference.upper().split())
+            if not reference or any(len(r)>7 and r[7] == reference for r in rows[1:]):
+                raise ValueError("เลขธุรกรรมว่างหรือเคยบันทึกแล้ว")
+            declaration = json.loads(rows[idx][13]) if len(rows[idx])>13 and rows[idx][13] else None
+            if declaration:
+                name = declaration["student"]
+                matches = portal.verified_rows(find_student_in_all_tabs(name),declaration["student_id"])
+                parts, extra, updates = portal.exact_updates(matches, EXPECTED_AMOUNTS, declaration["parts"], choice.amount)
+            else:
+                matches = find_student_in_all_tabs(choice.student)
+                match = next((m for m in matches if m[0] == choice.year), None)
+                if not match:
+                    raise ValueError("ไม่พบรายชื่อในปีที่เลือก")
+                _, target, row_number, record, _ = match
+                name = record[1].split("\n")[0].strip()
+                parts, extra, updates = review.plan_payment(target, row_number, choice.column,
+                    choice.amount, EXPECTED_AMOUNTS[choice.year], name)
+            snapshot = [key, reference, name, choice.amount, parts, extra, updates]
+            digest = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False).encode()).hexdigest()
+            if not choice.approval:
+                return {"approval": digest, "parts": parts, "extra": extra}
+            if not hmac.compare_digest(digest, choice.approval):
+                raise ValueError("ยอดหรือรายชื่อเปลี่ยน กรุณาตรวจการจัดสรรอีกครั้ง")
+            # A Sheets named range must be unique. Serialize competing confirmations
+            # across workers using the previously committed queue revision.
+            revision = "|".join(r[0] for r in rows[1:] if len(r)>1 and r[1]=="posted")
+            updates += [review.marker("revision_", revision, ws.id), review.marker("txn_", reference, ws.id), review.marker("posted_", key, ws.id),
+                        review.write(ws.id, idx, 1, ["posted"]),
+                        review.write(ws.id, idx, 6, [name, reference, choice.amount,
+                            json.dumps({"parts": parts} if declaration else {"year": choice.year, "parts": parts}, ensure_ascii=False),
+                            extra, datetime.now(thailand_tz).isoformat()])]
+            sheet.batch_update({"requests": updates})
+            return {"success": True}
+        except (LookupError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (APIError, RequestException) as exc:
+            raise HTTPException(status_code=503, detail="กรุณาโหลดคิวและตรวจรายการในชีตก่อนลองใหม่") from exc
+
 
 @app.post("/api/ai/chat")
-async def ai_chat(request: AIChatRequest, _auth=Depends(require_dashboard_auth)):
+def ai_chat(request: AIChatRequest, _auth=Depends(require_dashboard_auth)):
     try:
         # First, get real-time data from our helper function!
         data = get_realtime_data()
@@ -1000,9 +869,9 @@ async def ai_chat(request: AIChatRequest, _auth=Depends(require_dashboard_auth))
 You are an AI financial assistant for the Food Engineering Department Treasurer. Use the following REAL-TIME data to answer the user's question in Thai only!
 
 **Current Financial Data (Real-Time from Google Sheets):**
-1. Starting Cash (เงินเริ่มต้น): {data['starting_cash']:,.0f} THB
+1. Budget (งบประมาณ): {data['starting_cash']:,.0f} THB
 2. Total Expenses (รายจ่ายทั้งหมด): {data['total_expense_summary']:,.0f} THB
-3. Net Cash Left (เงินคงเหลือ): {data['net_cash_in_treasury']:,.0f} THB
+3. Remaining Budget (งบประมาณคงเหลือ): {data['net_cash_in_treasury']:,.0f} THB
 4. Collection Progress (ความคืบหน้า): {data['total_collected_items']} items
 5. Number of Expense Items: {data['expense_items_count']}
 

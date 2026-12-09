@@ -4,6 +4,7 @@ import path from 'path'
 
 export default defineConfig({
   plugins: [react()],
+  build: {rollupOptions: {input: {dashboard: 'index.html', student: 'student.html'}}},
   base: '/food-eng-treasurer-bot/',
   server: {
     port: 5173,

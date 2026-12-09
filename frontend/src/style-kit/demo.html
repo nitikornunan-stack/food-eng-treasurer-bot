@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="th" data-palette="paper">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ตัวอย่างสกิล pleum-web-style</title>
+<link rel="stylesheet" href="fonts.css"><link rel="stylesheet" href="themes.css"><link rel="stylesheet" href="point-motion.css">
+<style>
+ header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:8px 20px;border-bottom:1px solid var(--line);background:var(--surface)}
+ main{max-width:880px;margin:0 auto;padding:24px 20px 60px;display:grid;gap:20px}
+ section{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px}
+ .tag{display:inline-block;margin-bottom:8px;font:500 13px/20px var(--font-mono);color:var(--accent-ink);background:var(--accent-soft);border-radius:6px;padding:2px 8px}
+ .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+ h1,h2,p{margin:0 0 8px}
+ .big{font:500 32px/40px var(--font-mono)}
+ .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+</style>
+<header>
+ <strong>หัวเว็บ</strong>
+ <nav class="nav" aria-label="เมนู"><span class="nav-ind" aria-hidden="true"></span><a href="#" aria-current="page">หน้าแรก</a><a href="#">ผลงาน</a><a href="#">เกี่ยวกับ</a></nav>
+ <div class="row" id="pal"><button class="btn" data-p="paper" aria-pressed="true">Paper</button><button class="btn" data-p="ink" aria-pressed="false">Ink</button><button class="btn" data-p="sage" aria-pressed="false">Sage</button></div>
+</header>
+<main class="rise">
+ <section><span class="tag">หัวเรื่อง · Anuphan 600 · .rise</span><h1>ฟอนต์ ปุ่ม และการเคลื่อนไหวแบบพ้อย</h1><p>เนื้อความใช้ Anuphan 400 ขนาด 16px อ่านภาษาไทยสบายตา</p>
+  <div class="row"><button class="btn btn--primary">ปุ่มหลัก <svg class="go" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button><button class="btn">ปุ่มรอง</button><button class="btn btn--quiet">ปุ่มเบา</button><button class="btn" disabled>ปิดใช้</button></div></section>
+ <section><span class="tag">ตัวเลขสำคัญ · Geist Mono · data-count</span>
+  <div class="stats"><div><div class="big" data-count="81.1" data-digits="1">81.1</div>ตัวอย่างจำลอง (°C)</div><div><div class="big" data-count="">—</div>ยังไม่ได้วัด ต้องไม่กลายเป็น 0</div></div></section>
+ <section class="reveal"><span class="tag">เนื้อหาด้านล่าง · .reveal</span><h2>ขึ้นเมื่อเลื่อนมาถึง</h2><details><summary>กดเปิดรายละเอียด</summary><p>เนื้อหาคลี่ลงด้วยเส้นโค้งเดียวกัน</p></details><p><span class="live-dot"></span> สถานะกำลังทำงาน</p></section>
+</main>
+<script src="point-motion.js"></script>
+<script>
+ document.querySelectorAll('#pal button').forEach(b=>b.onclick=()=>{document.documentElement.dataset.palette=b.dataset.p;document.querySelectorAll('#pal button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)))})
+</script>
+</html>
