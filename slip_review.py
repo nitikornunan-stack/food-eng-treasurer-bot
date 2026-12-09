@@ -41,6 +41,15 @@ def marker(prefix, value, sheet_id):
         "sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1}}}}
 
 
+def student_declaration(row):
+    return json.loads(row[13]) if len(row) > 13 and row[13] else None
+
+
+def student_step(ws, row, declaration):
+    version = declaration.get("version", 0)
+    return marker("student_step_", f"{row[0]}:{row[1]}:{version}", ws.id)
+
+
 def enqueue(book, image, slip):
     key = hashlib.sha256(image).hexdigest()
     ws = queue(book, True)

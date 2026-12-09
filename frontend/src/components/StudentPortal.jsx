@@ -2,7 +2,10 @@ import React, {useRef, useState} from 'react'
 import { BookOpen, ReceiptText, Upload } from 'lucide-react'
 import { API_BASE } from '../lib/api'
 
-const example = {paid:150, due:250, periods:[
+const example = {paid:150, due:250, corrections:[{
+  id:'DEMO-RETURN-001', amount:125, note:'ตัวอย่าง: เปลี่ยนยอด 25 บาทจากกันยายนเป็นตุลาคม ปี 1',
+  parts:[{year:'ปี1',column:5,month:'กันยายน',amount:25},{year:'ปี2',column:4,month:'มิถุนายน',amount:100}],
+}], periods:[
   {year:'ปี1',column:4,month:'สิงหาคม',paid:100,due:0},
   {year:'ปี1',column:5,month:'กันยายน',paid:50,due:50},
   {year:'ปี1',column:6,month:'ตุลาคม',paid:0,due:100},
@@ -40,9 +43,11 @@ export default function StudentPortal() {
   const [selected,setSelected]=useState({})
   const [amount,setAmount]=useState('')
   const [reference,setReference]=useState('')
+  const [correction,setCorrection]=useState(null)
   const [file,setFile]=useState(null)
   const receiptInput=useRef(null)
   const [ticket,setTicket]=useState('')
+  const [ticketStatus,setTicketStatus]=useState('')
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const total=Object.values(selected).reduce((s,v)=>s+Math.round(Number(v)*100),0)/100
@@ -52,7 +57,17 @@ export default function StudentPortal() {
   }
   function update(parts) {
     setSelected(parts)
-    setAmount(String(Object.values(parts).reduce((s,v)=>s+Math.round(Number(v)*100),0)/100))
+    if(!correction) setAmount(String(Object.values(parts).reduce((s,v)=>s+Math.round(Number(v)*100),0)/100))
+  }
+  function editReturned(row) {
+    setCorrection(row)
+    setTicket('')
+    setError('')
+    setAmount(String(row.amount))
+    const due = new Map(account.periods.map(period=>[periodKey(period),period.due]))
+    setSelected(Object.fromEntries(row.parts
+      .filter(part=>due.get(periodKey(part))>=part.amount)
+      .map(part=>[periodKey(part),part.amount])))
   }
   function submit(e) {
     e.preventDefault()
@@ -60,12 +75,19 @@ export default function StudentPortal() {
       if(!Object.keys(selected).length || total<=0 || Math.round(total*100)!==Math.round(Number(amount)*100))
         throw new Error('ยอดแบ่งรายงวดต้องรวมเท่ากับยอดในสลิป')
       const parts=account.periods.filter(p=>periodKey(p) in selected).map(p=>({year:p.year,column:p.column,month:p.month,amount:Number(selected[periodKey(p)])}))
-      const image=await readImage(file)
-      const result=demo ? {receipt:'DEMO-001'} : await call('submit',{...identity,amount:Number(amount),parts,image,reference:reference.trim()})
-      setTicket(result.receipt);setFile(null)
+      let result
+      if(correction) {
+        result=demo ? {receipt:correction.id.slice(0,12),status:'pending'} : await call('corrections/'+correction.id,{...identity,parts})
+        setAccount(current=>({...current,corrections:current.corrections.filter(row=>row.id!==correction.id)}))
+        setCorrection(null)
+      } else {
+        const image=await readImage(file)
+        result=demo ? {receipt:'DEMO-001',status:'pending'} : await call('submit',{...identity,amount:Number(amount),parts,image,reference:reference.trim()})
+      }
+      setTicket(result.receipt);setTicketStatus(result.status);setFile(null)
     })
   }
-  function reset() { setAccount(null);setIdentity({name:'',student_id:'',code:''});setFile(null);setTicket('');setDemo(false);setSelected({});setAmount('');setReference('');setError('') }
+  function reset() { setAccount(null);setIdentity({name:'',student_id:'',code:''});setFile(null);setTicket('');setDemo(false);setSelected({});setAmount('');setReference('');setCorrection(null);setError('') }
   function openExample() {
     setDemo(true)
     setIdentity({name:'นักศึกษาตัวอย่าง',student_id:'000001',code:''})
@@ -90,18 +112,33 @@ export default function StudentPortal() {
     </form> : <>
       <p>{identity.name} · {identity.student_id}</p>
       <div className="student-totals"><div>จ่ายแล้ว<strong>{baht(account.paid)} บาท</strong></div><div>ยอดที่ยังต้องชำระ<strong>{baht(account.due)} บาท</strong></div></div>
-      {ticket ? <div className="student-card" role="status"><ReceiptText/><h2>ส่งรายการแล้ว · รอเหรัญญิกตรวจ</h2><p>เลขรับรายการ {ticket}</p>
+      {!!account.corrections?.length && !correction && <section className="student-card"><h2>สลิปที่เหรัญญิกส่งกลับ</h2>
+        {account.corrections.map(row=><div key={row.id}>
+          <p>{baht(row.amount)} บาท · เลขรับ {row.id.slice(0,12)}</p>
+          <p>{row.note}</p>
+          <button type="button" className="btn" disabled={busy} onClick={()=>editReturned(row)}>แก้งวดของสลิปใบนี้</button>
+        </div>)}
+      </section>}
+      {ticket ? <div className="student-card" role="status"><ReceiptText/>
+        <h2>{ticketStatus==='posted'?'รายการนี้ลงบัญชีแล้ว':ticketStatus==='needs_correction'?'รายการนี้มีงวดที่ต้องแก้':'ส่งรายการแล้ว · รอเหรัญญิกตรวจ'}</h2>
+        <p>เลขรับรายการ {ticket}</p>
         {account.periods.filter(p=>periodKey(p) in selected).map(p=><p key={periodKey(p)}>{p.year} · {p.month} · {baht(selected[periodKey(p)])} บาท</p>)}
-        <strong>รวม {baht(total)} บาท</strong><p>ยอดชำระจะปรับเมื่อเหรัญญิกยืนยันเงินเข้า</p></div> :
+        <strong>รวม {baht(total)} บาท</strong>
+        {ticketStatus==='pending' && <p>ยอดชำระจะปรับเมื่อเหรัญญิกยืนยันเงินเข้า</p>}
+        {!demo && <button className="btn" disabled={busy} onClick={()=>run(async()=>{
+          setAccount(await call('balance',identity));setTicket('');setSelected({});setAmount('');setReference('')
+        })}>อัปเดตยอดและรายการ</button>}
+      </div> :
       <form className="student-card" onChange={()=>setError('')} onSubmit={submit}><fieldset disabled={busy}><legend>เลือกเดือนที่ต้องการจ่าย</legend>
-      <p>เลือกได้หลายเดือน ข้ามปี หรือแบ่งจ่ายบางส่วน</p>
+      {correction ? <><p>{correction.note}</p><p>แก้เฉพาะงวด ยอดโอนเดิม {baht(correction.amount)} บาท ใช้ภาพสลิปเดิม</p></> :
+        <p>เลือกได้หลายเดือน ข้ามปี หรือแบ่งจ่ายบางส่วน</p>}
       {account.periods.map(p=>{const k=periodKey(p);return <div className="period" key={k}>
         <label><input type="checkbox" disabled={!p.due} checked={k in selected} onChange={e=>{const next={...selected};if(e.target.checked)next[k]=p.due;else delete next[k];update(next)}}/> {p.year} · {p.month}</label>
         <small>จ่ายแล้ว {baht(p.paid)} · เหลือ {baht(p.due)} บาท</small>
         {k in selected && <label>ยอดลงงวด {p.month}<input type="number" required min=".01" max={p.due} step=".01" value={selected[k]} onChange={e=>update({...selected,[k]:e.target.value})}/></label>}
       </div>})}
       <p>รวมงวดที่เลือก <strong>{baht(total)} บาท</strong></p>
-      <label>ยอดโอนตามสลิป (บาท)<input type="number" min=".01" step=".01" required value={amount} onChange={e=>setAmount(e.target.value)}/></label>
+      {!correction && <><label>ยอดโอนตามสลิป (บาท)<input type="number" min=".01" step=".01" required value={amount} onChange={e=>setAmount(e.target.value)}/></label>
       <label>เลขอ้างอิงธุรกรรม (ถ้าเห็นในสลิป)<input maxLength={120} value={reference} onChange={e=>setReference(e.target.value)}/></label>
       <div className="slip-upload">
         <div className="slip-upload-row">
@@ -130,7 +167,8 @@ export default function StudentPortal() {
         </div>
         <p className="slip-file-name" aria-live="polite">{file?.name}</p>
       </div>
-      <button className="btn btn--primary" disabled={!total||busy}>{busy?'กำลังส่ง…':'ส่งให้เหรัญญิกตรวจ'}</button></fieldset></form>}
+      </>}
+      <button className="btn btn--primary" disabled={!total||busy}>{busy?'กำลังส่ง…':correction?'ส่งงวดที่แก้แล้ว':'ส่งให้เหรัญญิกตรวจ'}</button></fieldset></form>}
     </>}
     {error&&<p role="alert">{error}</p>}</section></main>
 }

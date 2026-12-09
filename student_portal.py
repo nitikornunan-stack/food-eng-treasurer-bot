@@ -35,6 +35,10 @@ class Submission(Access):
     reference: str = Field(default="", max_length=120)
 
 
+class Correction(Access):
+    parts: list[Portion] = Field(min_length=1, max_length=100)
+
+
 def sign(secret, name, student_id, expires):
     identity = " ".join(name.split())
     data = json.dumps(["student-v1", identity, student_id, expires], ensure_ascii=False).encode()

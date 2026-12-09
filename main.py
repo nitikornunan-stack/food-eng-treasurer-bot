@@ -748,7 +748,19 @@ def issue_student_code(identity: portal.Identity, _auth=Depends(require_dashboar
 def student_balance(identity: portal.Access):
     portal.verify(SESSION_SECRET, identity)
     try:
-        return portal.account(portal.verified_rows(find_student_in_all_tabs(identity.name),identity.student_id), EXPECTED_AMOUNTS)
+        account = portal.account(portal.verified_rows(find_student_in_all_tabs(identity.name), identity.student_id), EXPECTED_AMOUNTS)
+        ws = review.queue(sheet)
+        account["corrections"] = []
+        for row in ws.get_all_values()[1:] if ws else []:
+            if len(row) < 6 or row[1] != "needs_correction":
+                continue
+            previous = review.student_declaration(row)
+            if previous and previous["student_id"] == identity.student_id:
+                account["corrections"].append({
+                    "id": row[0], "amount": row[3], "parts": previous["parts"],
+                    "note": previous["correction_note"],
+                })
+        return account
     except (LookupError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -768,7 +780,8 @@ def student_submit(body: portal.Submission):
             rows = ws.get_all_values()
             existing = next((r for r in rows if r and r[0]==key),None)
             if existing:
-                if len(existing)>13 and existing[13]==declaration:
+                previous = review.student_declaration(existing)
+                if previous and previous["student_id"] == body.student_id and previous["parts"] == parts:
                     return {"receipt":key[:12],"status":existing[1]}
                 raise ValueError("มีภาพสลิปนี้อยู่แล้ว กรุณาติดต่อเหรัญญิก")
             portal.validate(parts, portal.account(matches, EXPECTED_AMOUNTS)["periods"], body.amount)
@@ -793,6 +806,68 @@ def student_receipt(key: str, _auth=Depends(require_dashboard_auth)):
                     headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 
 
+@app.post("/api/student/corrections/{key}")
+def correct_student_slip(key: str, body: portal.Correction):
+    portal.verify(SESSION_SECRET, body)
+    with _sheet_write_lock:
+        try:
+            ws = review.queue(sheet)
+            rows = ws.get_all_values() if ws else []
+            idx = next((i for i, r in enumerate(rows[1:], 1) if r and r[0] == key), None)
+            row = rows[idx] if idx is not None else []
+            previous = review.student_declaration(row)
+            if not previous or previous["student_id"] != body.student_id:
+                raise HTTPException(404, "ไม่พบสลิปที่ต้องแก้")
+            parts = [p.model_dump() for p in body.parts]
+            if row[1] == "pending" and previous.get("version", 0) and previous["parts"] == parts:
+                return {"receipt": key[:12], "status": "pending"}
+            if row[1] != "needs_correction":
+                raise ValueError("รายการนี้ไม่ได้รอการแก้ไขแล้ว")
+            matches = portal.verified_rows(find_student_in_all_tabs(body.name), body.student_id)
+            portal.validate(parts, portal.account(matches, EXPECTED_AMOUNTS)["periods"], row[3])
+            amended = {**previous, "parts": parts, "version": previous.get("version", 0) + 1}
+            amended.pop("correction_note", None)
+            sheet.batch_update({"requests": [
+                review.student_step(ws, row, previous),
+                review.write(ws.id, idx, 1, ["pending"]),
+                review.write(ws.id, idx, 13, [json.dumps(amended, ensure_ascii=False)]),
+            ]})
+            return {"receipt": key[:12], "status": "pending"}
+        except (LookupError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (APIError, RequestException) as exc:
+            raise HTTPException(503, "ตรวจสถานะใบเดิมก่อนลองส่งอีกครั้ง") from exc
+
+
+class ReturnSlip(BaseModel):
+    note: str = Field(min_length=1, max_length=250)
+
+
+@app.post("/api/slips/{key}/return")
+def return_student_slip(key: str, body: ReturnSlip, _auth=Depends(require_dashboard_auth)):
+    note = body.note.strip()
+    if not note:
+        raise HTTPException(422, "ระบุจุดที่ให้นักศึกษาแก้")
+    with _sheet_write_lock:
+        try:
+            ws = review.queue(sheet)
+            rows = ws.get_all_values() if ws else []
+            idx = next((i for i, r in enumerate(rows[1:], 1) if r and r[0] == key), None)
+            row = rows[idx] if idx is not None else []
+            declaration = review.student_declaration(row)
+            if not declaration or row[1] != "pending":
+                raise HTTPException(409, "รายการนี้ไม่ได้รอเหรัญญิกตรวจแล้ว")
+            returned = {**declaration, "correction_note": note}
+            sheet.batch_update({"requests": [
+                review.student_step(ws, row, declaration),
+                review.write(ws.id, idx, 1, ["needs_correction"]),
+                review.write(ws.id, idx, 13, [json.dumps(returned, ensure_ascii=False)]),
+            ]})
+            return {"success": True}
+        except (APIError, RequestException) as exc:
+            raise HTTPException(503, "โหลดคิวอีกครั้งเพื่อตรวจสถานะสลิป") from exc
+
+
 class ReviewChoice(BaseModel):
     student: str
     year: str
@@ -806,7 +881,7 @@ class ReviewChoice(BaseModel):
 def pending_slips(_auth=Depends(require_dashboard_auth)):
     ws = review.queue(sheet)
     return [{"id": r[0], "payer": r[2], "amount": r[3], "date": r[4], "month": r[5],
-             "reference": r[12] if len(r) > 12 else "", "declaration": json.loads(r[13]) if len(r)>13 and r[13] else None}
+             "reference": r[12] if len(r) > 12 else "", "declaration": review.student_declaration(r)}
             for r in (ws.get_all_values()[1:] if ws else []) if len(r) >= 6 and r[1] == "pending"]
 
 
@@ -822,7 +897,7 @@ def review_slip(key: str, choice: ReviewChoice, _auth=Depends(require_dashboard_
             reference = "".join(choice.reference.upper().split())
             if not reference or any(len(r)>7 and r[7] == reference for r in rows[1:]):
                 raise ValueError("เลขธุรกรรมว่างหรือเคยบันทึกแล้ว")
-            declaration = json.loads(rows[idx][13]) if len(rows[idx])>13 and rows[idx][13] else None
+            declaration = review.student_declaration(rows[idx])
             if declaration:
                 name = declaration["student"]
                 matches = portal.verified_rows(find_student_in_all_tabs(name),declaration["student_id"])
@@ -836,12 +911,14 @@ def review_slip(key: str, choice: ReviewChoice, _auth=Depends(require_dashboard_
                 name = record[1].split("\n")[0].strip()
                 parts, extra, updates = review.plan_payment(target, row_number, choice.column,
                     choice.amount, EXPECTED_AMOUNTS[choice.year], name)
-            snapshot = [key, reference, name, choice.amount, parts, extra, updates]
+            snapshot = [key, reference, name, choice.amount, parts, extra, updates, declaration]
             digest = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False).encode()).hexdigest()
             if not choice.approval:
                 return {"approval": digest, "parts": parts, "extra": extra}
             if not hmac.compare_digest(digest, choice.approval):
                 raise ValueError("ยอดหรือรายชื่อเปลี่ยน กรุณาตรวจการจัดสรรอีกครั้ง")
+            if declaration:
+                updates.append(review.student_step(ws, rows[idx], declaration))
             # A Sheets named range must be unique. Serialize competing confirmations
             # across workers using the previously committed queue revision.
             revision = "|".join(r[0] for r in rows[1:] if len(r)>1 and r[1]=="posted")

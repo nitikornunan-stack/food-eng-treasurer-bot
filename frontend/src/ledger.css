@@ -130,3 +130,10 @@ select,.sign-in input{border:1px solid var(--line-strong);border-radius:8px;back
   overflow-wrap: anywhere;
 }
 .slip-queue-item small { color: var(--muted); }
+.review-note {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+}

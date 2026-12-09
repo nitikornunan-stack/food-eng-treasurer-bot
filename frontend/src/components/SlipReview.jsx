@@ -17,6 +17,7 @@ export default function SlipReview({request, data, onAuthError, onSaved}) {
   const [form,setForm] = useState({})
   const [preview,setPreview] = useState(null)
   const [message,setMessage] = useState('')
+  const [returnNote,setReturnNote] = useState('')
   const [busy,setBusy] = useState(false)
   const [image,setImage] = useState('')
   const [imageError,setImageError] = useState('')
@@ -55,7 +56,7 @@ export default function SlipReview({request, data, onAuthError, onSaved}) {
   function openSlip(row) {
     const draft = slipDraft(row, data.students)
     setForm(draft); setItem(row); setMessage(''); setPreview(null); setVerified(false)
-    setImage(''); setImageError('')
+    setImage(''); setImageError(''); setReturnNote('')
     const person = data.students.find(s=>String(s.id)===draft.id)
     const canPreview = draft.reference.trim() && (row.declaration || (person && draft.column))
     if(row.declaration || canPreview) action(async()=>{
@@ -89,6 +90,19 @@ export default function SlipReview({request, data, onAuthError, onSaved}) {
     const response = await request('/api/slips')
     if(!response.ok) throw new Error('โหลดคิวสลิปไม่ได้')
     setItems(await response.json())
+  }
+  async function sendBack() {
+    await action(async()=>{
+      const response=await request('/api/slips/'+item.id+'/return',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({note:returnNote.trim()}),
+      })
+      const result=await response.json()
+      if(!response.ok) throw new Error(typeof result.detail==='string'?result.detail:'ส่งกลับไม่ได้')
+      setItems(current=>current.filter(row=>row.id!==item.id))
+      setItem(null); setImage(''); setPreview(null)
+      setMessage('ส่งกลับแล้ว นักศึกษาแก้งวดจากสลิปเดิมได้')
+    })
   }
   async function submit(e) {
     e.preventDefault()
@@ -147,6 +161,12 @@ export default function SlipReview({request, data, onAuthError, onSaved}) {
         <p>ยอดรอจัดสรร {preview.extra} บาท</p>
         <label><input required type="checkbox" checked={verified} onChange={e=>setVerified(e.target.checked)}/> ตรวจบัญชีผู้รับ เงินเข้า และงวดตามรายการนี้แล้ว</label></>}
       <button className="btn btn--primary" disabled={!!preview && (!verified || (item.declaration && !image))}>{preview?'ยืนยันลงบัญชี':'ดูยอดแต่ละงวดก่อนบันทึก'}</button>
+      {item.declaration && <details>
+        <summary>ส่งกลับให้แก้งวด</summary>
+        <label>ข้อความถึงนักศึกษา<textarea className="review-note" rows={2} maxLength={250}
+          value={returnNote} onChange={e=>setReturnNote(e.target.value)}/></label>
+        <button type="button" className="btn" disabled={!returnNote.trim()} onClick={sendBack}>ส่งกลับรายการนี้</button>
+      </details>}
     </fieldset></form>}
     <p role="status">{message}</p>
   </section>
