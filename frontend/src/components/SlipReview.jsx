@@ -2,6 +2,15 @@ import React, { useEffect, useState } from 'react'
 import { slipDraft } from '../lib/slipDraft'
 import { AuthError } from '../lib/api'
 
+const receiptDate = new Intl.DateTimeFormat('th-TH', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Bangkok',
+})
+
+function dateLabel(value) {
+  const timestamp = /^\d{4}-\d{2}-\d{2}T/.test(value) ? Date.parse(value) : NaN
+  return Number.isFinite(timestamp) ? receiptDate.format(timestamp) : value
+}
+
 export default function SlipReview({request, data, onAuthError, onSaved}) {
   const [items,setItems] = useState(null)
   const [item,setItem] = useState(null)
@@ -110,8 +119,10 @@ export default function SlipReview({request, data, onAuthError, onSaved}) {
     <button className="btn" disabled={busy} onClick={()=>action(load)}>โหลดรายการรอตรวจ</button>
     {items?.length===0 && <p>ไม่มีสลิปรอตรวจ</p>}
     {items?.length>0 && <p>รอตรวจ {items.length} รายการ</p>}
-    {items?.map(r=><button key={r.id} className="btn" disabled={busy} onClick={()=>openSlip(r)}>
-      {r.payer} · {r.amount} บาท · {r.date}</button>)}
+    {items?.map(r=><button key={r.id} className="btn slip-queue-item" disabled={busy} onClick={()=>openSlip(r)}>
+      <span>{r.payer} · {r.amount} บาท</span>
+      {r.date && <small>{dateLabel(r.date)}</small>}
+    </button>)}
     {item && <form onSubmit={submit}><fieldset disabled={busy}>
       {item.declaration ? <><h3>{item.declaration.student} · {item.declaration.student_id}</h3>
       {item.declaration.parts.map(p=><p key={p.year+p.column}>{p.year} · {p.month} · {p.amount} บาท</p>)}
