@@ -14,6 +14,28 @@ const example = {paid:150, due:250, corrections:[{
 const baht = value=>Number(value).toLocaleString('th-TH',{maximumFractionDigits:2})
 const periodKey = p=>p.year+'-'+p.column
 const isFilePreview = window.location.protocol === 'file:'
+const isStaging = import.meta.env.VITE_STAGING === '1'
+
+async function makePilotReceipt(amount) {
+  const reference = 'PILOT-' + crypto.randomUUID().slice(0,8).toUpperCase()
+  const canvas = document.createElement('canvas')
+  canvas.width = 520
+  canvas.height = 260
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = '#f3f6fa'
+  ctx.fillRect(0,0,520,260)
+  ctx.fillStyle = '#263d51'
+  ctx.font = '22px sans-serif'
+  ctx.fillText('SYNTHETIC RECEIPT',28,46)
+  ctx.font = '36px sans-serif'
+  ctx.fillText(Number(amount).toFixed(2) + ' THB',28,114)
+  ctx.font = '23px sans-serif'
+  ctx.fillText('Reference: ' + reference,28,174)
+  ctx.fillText('For staging only',28,221)
+  const image = await new Promise(resolve=>canvas.toBlob(resolve,'image/png'))
+  if(!image) throw new Error('สร้างภาพสลิปจำลองไม่สำเร็จ')
+  return {reference,file:new File([image],reference+'.png',{type:'image/png'})}
+}
 async function call(path,body) {
   let response
   try {
@@ -148,7 +170,7 @@ export default function StudentPortal() {
             className="sr-only"
             type="file"
             tabIndex={-1}
-            required
+            required={!file}
             accept="image/jpeg,image/png"
             aria-label="ไฟล์สลิป"
             aria-describedby="receipt-format"
@@ -166,6 +188,11 @@ export default function StudentPortal() {
           <small id="receipt-format">JPG หรือ PNG · ไม่เกิน 2 MB</small>
         </div>
         <p className="slip-file-name" aria-live="polite">{file?.name}</p>
+        {isStaging && <button type="button" className="btn" disabled={!(Number(amount)>0)} onClick={()=>run(async()=>{
+          const generated=await makePilotReceipt(amount)
+          setFile(generated.file)
+          setReference(generated.reference)
+        })}>สร้างสลิปจำลองตามยอดนี้</button>}
       </div>
       </>}
       <button className="btn btn--primary" disabled={!total||busy}>{busy?'กำลังส่ง…':correction?'ส่งงวดที่แก้แล้ว':'ส่งให้เหรัญญิกตรวจ'}</button></fieldset></form>}
