@@ -6,6 +6,7 @@ import hmac
 import hashlib
 import base64
 import threading
+from secrets import token_hex
 import slip_review as review
 import student_portal as portal
 from fastapi.responses import Response
@@ -45,6 +46,7 @@ from linebot.v3.messaging import (
 from linebot.v3.webhooks import MessageEvent, ImageMessageContent
 
 load_dotenv()
+STAGING = os.getenv("TREASURER_STAGING") == "1"
 
 app = FastAPI(title="Food Engineering Treasurer Bot API")
 
@@ -66,7 +68,7 @@ GOOGLE_SERVICE_ACCOUNT_FILE = "service-account.json"
 SPREADSHEET_ID = os.getenv('SPREADSHEET_ID', '1NeMC7kG-B86naENi-6jhy5vOEFFyERzJ9XoYFGKr5zI')
 
 LINE_CHANNEL_ACCESS_TOKEN = os.getenv('LINE_CHANNEL_ACCESS_TOKEN')
-LINE_CHANNEL_SECRET = os.getenv('LINE_CHANNEL_SECRET')
+LINE_CHANNEL_SECRET = token_hex(32) if STAGING else os.getenv('LINE_CHANNEL_SECRET')
 
 line_config = Configuration(access_token=LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
@@ -175,15 +177,20 @@ STUDENT_TABS = ["ปี1", "ปี2", "ปี3", "ปี4"]
 # together can't both read the same stale cell value and clobber each other's update.
 _sheet_write_lock = threading.Lock()
 
-# Google Sheets Auth
-scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
-creds = Credentials.from_service_account_file(GOOGLE_SERVICE_ACCOUNT_FILE, scopes=scopes)
-gc = gspread.authorize(creds)
-gc.http_client.set_timeout((5, 20))
-sheet = gc.open_by_key(SPREADSHEET_ID)
-
-# Gemini Client
-ai_client = genai.Client(api_key=os.getenv('GEMINI_API_KEY'))
+if STAGING:
+    from staging_book import StagingWorkbook
+    if not DASHBOARD_PASSWORD or not os.getenv("SESSION_SECRET"):
+        raise RuntimeError("Set separate dashboard and session credentials for staging")
+    sheet = StagingWorkbook(configured_receipts())
+    EXPECTED_AMOUNTS = {"ปี1": {4: 100, 5: 100}, "ปี2": {4: 100}}
+    ai_client = None
+else:
+    scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
+    creds = Credentials.from_service_account_file(GOOGLE_SERVICE_ACCOUNT_FILE, scopes=scopes)
+    gc = gspread.authorize(creds)
+    gc.http_client.set_timeout((5, 20))
+    sheet = gc.open_by_key(SPREADSHEET_ID)
+    ai_client = genai.Client(api_key=os.getenv('GEMINI_API_KEY'))
 
 def clean_numeric(value):
     if not value:
@@ -389,6 +396,8 @@ async def login(request: LoginRequest):
 
 @app.post("/webhook")
 async def line_webhook(request: Request, x_line_signature: str = Header(None)):
+    if STAGING:
+        raise HTTPException(404)
     # A missing header previously fell through to handler.handle(None) which
     # blew up as an unhandled exception -> HTTP 500. Real LINE traffic always
     # signs, so anything unsigned (scanners, manual curl) gets a clean 400.
@@ -937,6 +946,8 @@ def review_slip(key: str, choice: ReviewChoice, _auth=Depends(require_dashboard_
 
 @app.post("/api/ai/chat")
 def ai_chat(request: AIChatRequest, _auth=Depends(require_dashboard_auth)):
+    if STAGING:
+        raise HTTPException(503, detail="ผู้ช่วย AI ไม่เปิดในระบบทดลอง")
     try:
         # First, get real-time data from our helper function!
         data = get_realtime_data()
