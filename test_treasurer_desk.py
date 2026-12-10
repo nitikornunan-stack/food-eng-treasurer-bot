@@ -94,5 +94,26 @@ class ImportTests(unittest.TestCase):
             desk.read_workbook(workbook([HEAD], title="Sheet1"))
 
 
+class UndoTests(unittest.TestCase):
+    def live(self):
+        return {"ปี1": (WS(7), LIVE, LIVE)}
+
+    def test_undo_restores_before(self):
+        changes = desk.undo_plan(self.live(), [{"year": "ปี1", "row": 2, "column": 4, "before": 0, "after": 100}])
+        self.assertEqual(changes, [{"year": "ปี1", "row": 2, "column": 4, "new": 0.0}])
+        reqs = desk.import_requests(self.live(), changes)
+        total = reqs[-1]["updateCells"]["rows"][0]["values"][0]["userEnteredValue"]["numberValue"]
+        self.assertEqual(total, 0.0)
+
+    def test_undo_restores_blank(self):
+        changes = desk.undo_plan(self.live(), [{"year": "ปี1", "row": 3, "column": 4, "before": "", "after": 0}])
+        reqs = desk.import_requests(self.live(), changes)
+        self.assertEqual(reqs[0]["updateCells"]["rows"][0]["values"], [{}])
+
+    def test_undo_refuses_after_later_edit(self):
+        with self.assertRaises(ValueError):
+            desk.undo_plan(self.live(), [{"year": "ปี1", "row": 2, "column": 4, "before": 0, "after": 50}])
+
+
 if __name__ == "__main__":
     unittest.main()

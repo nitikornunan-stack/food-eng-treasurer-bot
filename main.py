@@ -782,8 +782,55 @@ def issue_student_code(identity: portal.Identity, _auth=Depends(require_dashboar
     return {"code": portal.issue(SESSION_SECRET, identity)}
 
 
+# Students look up with name + ID only, so cap how fast anyone can guess.
+# Per client IP and per student ID, over a 15-minute window; in-memory per worker.
+STUDENT_WINDOW = 15 * 60
+STUDENT_LIMITS = {"ip": (120, 20), "id": (30, 5), "all": (600, 200)}  # (all tries, failed tries)
+_student_hits = {}
+_student_hits_lock = threading.Lock()
+TOO_MANY = "ลองค้นหาบ่อยเกินไป กรุณารอ 15 นาทีแล้วลองใหม่ หรือติดต่อเหรัญญิก"
+
+
+def client_ip(request: Request):
+    forwarded = request.headers.get("x-forwarded-for", "")
+    return forwarded.split(",")[0].strip() or (request.client.host if request.client else "unknown")
+
+
+def student_attempt(request: Request, student_id: str):
+    """Reject when over the limit; otherwise record this try and return a marker to flag failures."""
+    now = time.time()
+    keys = [("ip", client_ip(request)), ("id", student_id), ("all", "")]
+    attempt = {"time": now, "failed": False}
+    with _student_hits_lock:
+        if len(_student_hits) > 5000:
+            for k in [k for k, q in _student_hits.items() if not q or q[-1]["time"] < now - STUDENT_WINDOW]:
+                del _student_hits[k]
+        queues = []
+        for kind, value in keys:
+            q = _student_hits.setdefault((kind, value), deque())
+            while q and q[0]["time"] < now - STUDENT_WINDOW:
+                q.popleft()
+            limit, fail_limit = STUDENT_LIMITS[kind]
+            if len(q) >= limit or sum(1 for a in q if a["failed"]) >= fail_limit:
+                raise HTTPException(429, TOO_MANY)
+            queues.append(q)
+        for q in queues:
+            q.append(attempt)
+    return attempt
+
+
 @app.post("/api/student/balance")
-def student_balance(identity: portal.Access):
+def student_balance(identity: portal.Access, request: Request):
+    attempt = student_attempt(request, identity.student_id)
+    try:
+        return _student_balance(identity)
+    except HTTPException as exc:
+        if exc.status_code in (403, 409):
+            attempt["failed"] = True
+        raise
+
+
+def _student_balance(identity: portal.Access):
     try:
         matches = student_matches(identity.student_id, identity.name)
         account = portal.account(matches, EXPECTED_AMOUNTS)
@@ -805,7 +852,8 @@ def student_balance(identity: portal.Access):
 
 
 @app.post("/api/student/submit")
-def student_submit(body: portal.Submission):
+def student_submit(body: portal.Submission, request: Request):
+    student_attempt(request, body.student_id)
     with _sheet_write_lock:
         try:
             matches = student_matches(body.student_id, body.name)
@@ -846,7 +894,8 @@ def student_receipt(key: str, _auth=Depends(require_dashboard_auth)):
 
 
 @app.post("/api/student/corrections/{key}")
-def correct_student_slip(key: str, body: portal.Correction):
+def correct_student_slip(key: str, body: portal.Correction, request: Request):
+    student_attempt(request, body.student_id)
     with _sheet_write_lock:
         try:
             ws = review.queue(sheet)
@@ -977,7 +1026,13 @@ def review_slip(key: str, choice: ReviewChoice, _auth=Depends(require_dashboard_
 # Treasurer desk: record payments, import Excel, open the shared sheet
 # ==========================
 HISTORY_TAB = "ประวัติบันทึก"
-HISTORY_HEADER = ["เวลา", "ช่องทาง", "ผู้บันทึก", "รหัสนักศึกษา", "ชื่อ", "รายละเอียด", "ยอดรวม"]
+HISTORY_HEADER = ["เวลา", "ช่องทาง", "ผู้บันทึก", "รหัสนักศึกษา", "ชื่อ", "รายละเอียด", "ยอดรวม",
+                  "รหัสรายการ", "สถานะ", "ข้อมูลสำหรับยกเลิก"]
+UNDONE = "ยกเลิกแล้ว"
+
+
+def new_entry_id():
+    return datetime.now(thailand_tz).strftime("%y%m%d%H%M%S") + "-" + base64.b32encode(os.urandom(3)).decode()[:4]
 
 
 def history_request(rows):
@@ -990,7 +1045,7 @@ def history_request(rows):
         prefix = [{"addSheet": {"properties": {"sheetId": ident, "title": HISTORY_TAB}}},
                   review.write(ident, 0, 0, HISTORY_HEADER)]
         ws = type("NewSheet", (), {"id": ident})()
-    now = datetime.now(thailand_tz).strftime("%Y-%m-%d %H:%M")
+    now = datetime.now(thailand_tz).strftime("%Y-%m-%d %H:%M:%S")
     appends = [{"appendCells": {"sheetId": ws.id, "fields": "userEnteredValue",
                 "rows": review.write(ws.id, 0, 0, [now, *row])["updateCells"]["rows"]}} for row in rows]
     return prefix + appends
@@ -1044,7 +1099,16 @@ def desk_payment(body: DeskPayment, _auth=Depends(require_dashboard_auth)):
             detail = ", ".join(f'{p["year"]} {p["month"].strip()} {p["amount"]:g}' for p in parts)
             if body.note.strip():
                 detail += f" · {body.note.strip()}"
-            updates += history_request([["หน้าเว็บ", body.recorder.strip(), body.student_id, name, detail, float(total)]])
+            by_year = {m[0]: m for m in matches}
+
+            def raw_before(p):
+                record = by_year[p["year"]][3]
+                raw = str(record[p["column"] - 1] if p["column"] - 1 < len(record) else "").strip()
+                return p["before"] if raw else ""
+            cells = [{"year": p["year"], "row": by_year[p["year"]][2], "column": p["column"],
+                      "before": raw_before(p), "after": p["before"] + p["amount"]} for p in summary]
+            updates += history_request([["หน้าเว็บ", body.recorder.strip(), body.student_id, name, detail, float(total),
+                                          new_entry_id(), "", json.dumps(cells, ensure_ascii=False)]])
             sheet.batch_update({"requests": updates})
             return {"success": True, "name": name, "parts": summary,
                     "account": portal.account(student_matches(body.student_id), EXPECTED_AMOUNTS)}
@@ -1077,8 +1141,12 @@ def desk_import_apply(body: DeskImport, _auth=Depends(require_dashboard_auth)):
                 return {"applied": 0, **plan}
             updates = desk.import_requests(live, chosen)
             who = body.recorder.strip()
+            entry = new_entry_id()
             updates += history_request([["นำเข้า Excel", who, c["student_id"], c["name"],
-                                         f'{c["year"]} {c["month"]}: {c["old"]:g} → {c["new"]:g}', c["new"] - c["old"]]
+                                         f'{c["year"]} {c["month"]}: {c["old"]:g} → {c["new"]:g}', c["new"] - c["old"],
+                                         entry, "", json.dumps([{"year": c["year"], "row": c["row"], "column": c["column"],
+                                                                 "before": "" if c["blank_before"] else c["old"],
+                                                                 "after": c["new"]}], ensure_ascii=False)]
                                         for c in chosen])
             sheet.batch_update({"requests": updates})
             return {"applied": len(chosen), **plan}
@@ -1086,6 +1154,87 @@ def desk_import_apply(body: DeskImport, _auth=Depends(require_dashboard_auth)):
             raise HTTPException(409, str(exc)) from exc
         except (APIError, RequestException) as exc:
             raise HTTPException(503, "บันทึกไม่สำเร็จ กรุณาเปิดชีตตรวจก่อนลองใหม่") from exc
+
+
+class DeskUndo(BaseModel):
+    id: str = Field(min_length=4, max_length=40)
+    recorder: str = Field(default="", max_length=60)
+
+
+def history_rows():
+    try:
+        ws = sheet.worksheet(HISTORY_TAB)
+    except WorksheetNotFound:
+        return None, []
+    return ws, ws.get_all_values()
+
+
+@app.get("/api/desk/history")
+def desk_history(_auth=Depends(require_dashboard_auth)):
+    try:
+        _, rows = history_rows()
+    except (APIError, RequestException) as exc:
+        raise HTTPException(503, "อ่านประวัติจาก Google Sheets ไม่สำเร็จ") from exc
+    entries, order = {}, []
+    for row in rows[1:]:
+        row = row + [""] * (len(HISTORY_HEADER) - len(row))
+        key = row[7] or ("row-" + str(len(order)))
+        if key not in entries:
+            entries[key] = {"id": row[7], "time": row[0], "channel": row[1], "recorder": row[2],
+                            "status": row[8], "undoable": bool(row[7] and row[9]), "items": [], "total": 0.0}
+            order.append(key)
+        e = entries[key]
+        e["items"].append({"student_id": row[3], "name": row[4], "detail": row[5]})
+        e["total"] += clean_numeric(row[6])
+        if row[8] == UNDONE:
+            e["status"] = UNDONE
+        e["undoable"] = e["undoable"] and e["status"] != UNDONE and bool(row[9])
+    latest = [entries[k] for k in reversed(order)][:40]
+    for e in latest:
+        e["total"] = round(e["total"], 2)
+    return {"entries": latest}
+
+
+@app.post("/api/desk/undo")
+def desk_undo(body: DeskUndo, _auth=Depends(require_dashboard_auth)):
+    with _sheet_write_lock:
+        try:
+            ws, rows = history_rows()
+            picked = [(i, r + [""] * (len(HISTORY_HEADER) - len(r))) for i, r in enumerate(rows) if i and r and len(r) > 7 and r[7] == body.id]
+            if not picked:
+                raise HTTPException(404, "ไม่พบรายการนี้ในประวัติ")
+            if any(r[8] == UNDONE for _, r in picked):
+                raise ValueError("รายการนี้ถูกยกเลิกไปแล้ว")
+            if any(not r[9] for _, r in picked):
+                raise ValueError("รายการนี้ไม่มีข้อมูลสำหรับยกเลิก กรุณาแก้ในชีตเอง")
+            cells = [c for _, r in picked for c in json.loads(r[9])]
+            live = load_tabs(with_formulas=True)
+            updates = desk.import_requests(live, desk.undo_plan(live, cells))
+            updates += [review.write(ws.id, i, 8, [UNDONE]) for i, _ in picked]
+            first = picked[0][1]
+            names = sorted({r[4] for _, r in picked})
+            amount = sum(clean_numeric(r[6]) for _, r in picked)
+            updates += history_request([["ยกเลิกรายการ", body.recorder.strip(), first[3] if len(names) == 1 else "",
+                                         names[0] if len(names) == 1 else f"{len(names)} คน",
+                                         f"ยกเลิก {first[1]} {body.id} ({first[0]})", -round(amount, 2), new_entry_id(), "", ""]])
+            sheet.batch_update({"requests": updates})
+            return {"success": True, "cells": len(cells)}
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (APIError, RequestException) as exc:
+            raise HTTPException(503, "ยกเลิกไม่สำเร็จ กรุณาเปิดชีตตรวจก่อนลองใหม่") from exc
+
+
+@app.get("/api/desk/export")
+def desk_export(_auth=Depends(require_dashboard_auth)):
+    from gspread.utils import ExportFormat
+    try:
+        data = gc.export(SPREADSHEET_ID, ExportFormat.EXCEL)
+    except (APIError, RequestException) as exc:
+        raise HTTPException(503, "ดาวน์โหลดจาก Google Sheets ไม่สำเร็จ") from exc
+    stamp = datetime.now(thailand_tz).strftime("%Y-%m-%d")
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="treasury-{stamp}.xlsx"', "Cache-Control": "no-store"})
 
 
 @app.post("/api/ai/chat")

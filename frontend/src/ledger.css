@@ -159,3 +159,10 @@ select,.sign-in input{border:1px solid var(--line-strong);border-radius:8px;back
 .desk-check{display:flex!important;align-items:flex-start;gap:8px}
 .desk-ok{color:var(--positive)}.desk-error{color:var(--danger)}
 .student-card .hint{color:var(--muted);font-size:14px}
+.desk-actions{display:flex;flex-wrap:wrap;gap:8px}
+.history-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.history-list>li{border:1px solid var(--line);border-radius:10px;padding:10px 14px;display:grid;gap:4px}
+.history-list>li.undone{opacity:.6}.history-list>li.undone .history-foot span{text-decoration:line-through}
+.history-list ul{margin:0;padding-left:18px;font-size:14px;overflow-wrap:anywhere}
+.history-meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}.history-meta small{color:var(--muted)}
+.history-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:var(--font-mono)}

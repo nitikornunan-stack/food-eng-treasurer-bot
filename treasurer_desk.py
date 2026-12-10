@@ -186,7 +186,8 @@ def import_plan(live, upload):
                     continue
                 changes.append({"year": year, "row": row, "column": c + 1, "student_id": sid,
                                 "name": display_name(record[1]), "month": str(headers[c]).strip(),
-                                "old": float(old), "new": float(new), "decrease": new < old})
+                                "old": float(old), "new": float(new), "decrease": new < old,
+                                "blank_before": not str(record[c] if c < len(record) else "").strip()})
     return {"changes": changes, "problems": problems, "notes": notes}
 
 
@@ -195,8 +196,12 @@ def import_requests(live, changes):
     requests, touched = [], {}
     for ch in changes:
         ws, values, formulas = live[ch["year"]]
-        requests.append(write(ws.id, ch["row"] - 1, ch["column"] - 1, [ch["new"]]))
-        touched.setdefault((ch["year"], ch["row"]), {})[ch["column"] - 1] = Decimal(str(ch["new"]))
+        if ch["new"] == "":  # restore a cell that was empty before
+            requests.append({"updateCells": {"start": {"sheetId": ws.id, "rowIndex": ch["row"] - 1, "columnIndex": ch["column"] - 1},
+                                             "rows": [{"values": [{}]}], "fields": "userEnteredValue"}})
+        else:
+            requests.append(write(ws.id, ch["row"] - 1, ch["column"] - 1, [ch["new"]]))
+        touched.setdefault((ch["year"], ch["row"]), {})[ch["column"] - 1] = Decimal(str(ch["new"] or 0))
     for (year, row), new_cells in touched.items():
         ws, values, formulas = live[year]
         headers, record = values[0], values[row - 1]
@@ -209,3 +214,30 @@ def import_requests(live, changes):
             running += new_cells[c] if c in new_cells else _number(record[c] if c < len(record) else "")
         requests.append(write(ws.id, row - 1, total_col, [float(running)]))
     return requests
+
+
+# ---------- Undo ----------
+
+def undo_plan(live, cells):
+    """cells: [{year,row,column,before,after}] recorded when the entry was saved.
+    Refuses if any cell no longer holds the value that entry wrote (someone edited it since)."""
+    changes = []
+    for cell in cells:
+        year = cell["year"]
+        if year not in live:
+            raise ValueError(f"ไม่พบแท็บ {year} ในชีต")
+        ws, values, formulas = live[year]
+        row, col = cell["row"], cell["column"]
+        record = values[row - 1] if row - 1 < len(values) else []
+        try:
+            now = _number(record[col - 1] if col - 1 < len(record) else "")
+        except ValueError:
+            now = None
+        if now is None or now != money(cell["after"]):
+            month = str(values[0][col - 1]).strip() if col - 1 < len(values[0]) else str(col)
+            raise ValueError(f"ช่อง {year} {month} ของ {display_name(record[1]) if len(record) > 1 else ''} "
+                             f"ถูกแก้หลังบันทึกแล้ว ยกเลิกอัตโนมัติไม่ได้ กรุณาแก้ในชีตเอง")
+        before = cell["before"]
+        changes.append({"year": year, "row": row, "column": col,
+                        "new": "" if before in ("", None) else float(money(before))})
+    return changes
