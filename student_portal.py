@@ -8,6 +8,7 @@ import time
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from slip_review import money, write
+import schedule
 
 from receipt_storage import MAX_IMAGE, media_type
 
@@ -63,7 +64,9 @@ def verified_rows(matches, student_id):
     return matches
 
 
-def account(matches, config):
+def account(matches, config, now=None):
+    """Installments for one student. Months that have not started yet are not owed:
+    they are left out, or shown with nothing due if already paid in advance."""
     periods = []
     for year, ws, row, record, headers in matches:
         dues = config[year] or {i:100 for i in range(4,len(headers))}
@@ -74,8 +77,12 @@ def account(matches, config):
             if special and not str(raw).strip():
                 continue
             paid = money(raw)
+            future = schedule.is_future(year, headers[col-1], now)
+            if future and not paid:
+                continue
             periods.append({"year":year,"column":col,"month":headers[col-1],"paid":float(paid),
-                            "due":float(max(0,money(expected)-paid))})
+                            "due":0.0 if future else float(max(0,money(expected)-paid)),
+                            **({"future":True} if future else {})})
     return {"periods":periods, "paid":round(sum(p["paid"] for p in periods),2),
             "due":round(sum(p["due"] for p in periods),2)}
 

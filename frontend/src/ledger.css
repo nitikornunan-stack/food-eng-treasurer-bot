@@ -166,3 +166,31 @@ select,.sign-in input{border:1px solid var(--line-strong);border-radius:8px;back
 .history-list ul{margin:0;padding-left:18px;font-size:14px;overflow-wrap:anywhere}
 .history-meta{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}.history-meta small{color:var(--muted)}
 .history-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:var(--font-mono)}
+/* Student page: owed installments grouped per year, collapsed */
+.quick-pay{display:flex;flex-wrap:wrap;gap:8px}
+.owed-year{border:1px solid var(--line);border-radius:10px;padding:0 12px}
+.owed-year>summary{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;cursor:pointer;min-height:48px;align-items:center;font-weight:600}
+.owed-year>summary span+span{font-weight:500;color:var(--muted)}
+.owed-year .period{display:grid;grid-template-columns:1fr minmax(90px,130px);align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line);border-bottom:0}
+.owed-year .period>label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.student-card .picked{font-size:14px;color:var(--muted)}
+/* Classmates list */
+@media(min-width:800px){.people-stats{grid-template-columns:repeat(4,1fr)}}
+.sort-by{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--muted);margin-left:auto}
+.people-list{list-style:none;margin:0;padding:0;display:grid;gap:6px;max-height:560px;overflow-y:auto}
+.people-list details{border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.people-list summary{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 14px;cursor:pointer;min-height:52px}
+.people-list .who{display:grid;gap:2px;min-width:0}.people-list .who small{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.people-list .owe{font-family:var(--font-mono);font-size:14px;white-space:nowrap}
+.person-detail{padding:0 14px 12px;display:grid;gap:8px;font-size:14px}
+.person-detail table{border-collapse:collapse;width:100%;max-width:360px}.person-detail th,.person-detail td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)}
+/* Expense categories */
+.category-picker{display:grid;gap:8px}
+.category-picker select,.category-picker input{border:1px solid var(--line-strong);border-radius:8px;padding:8px 10px;background:var(--surface);color:var(--ink);width:100%;min-width:0}
+.expense-shares details>summary{cursor:pointer;list-style-position:outside}
+.expense-shares .share-sub{display:block;color:var(--muted);font-size:14px;font-weight:400}
+.expense-items{list-style:none;margin:8px 0 4px;padding:0;display:grid;gap:10px}
+.expense-items>li{border-left:3px solid var(--line);padding-left:10px;display:grid;gap:6px}
+.expense-item{display:grid;gap:2px}.expense-item small{color:var(--muted)}
+.expense-recat{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start;max-width:480px}
+.compare{display:grid;gap:8px}.compare h3{font-size:16px;font-weight:600;margin:0}

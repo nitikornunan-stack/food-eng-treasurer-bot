@@ -10,6 +10,7 @@ from decimal import Decimal
 from slip_review import money, write
 
 TABS = ["ปี1", "ปี2", "ปี3", "ปี4"]
+EXPENSE_TAB = "รายจ่าย"
 PREFIX = re.compile(r"^(นาย|นางสาว|นาง|น\.ส\.|ด\.ช\.|ด\.ญ\.)\s*")
 
 
@@ -79,9 +80,12 @@ def roster(tabs, account_fn, config):
             if not sid:
                 continue
             if sid not in people:
-                people[sid] = {"student_id": sid, "name": display_name(record[1]), "matches": []}
+                people[sid] = {"student_id": sid, "name": display_name(record[1]), "matches": [], "note": ""}
                 order.append(sid)
             people[sid]["matches"].append((year, ws, row, record, values[0]))
+            status = re.sub(r"^\d+\s*:\s*", "", str(record[2] if len(record) > 2 else "").strip())
+            if status:
+                people[sid]["note"] = status  # latest year wins
     result = []
     for sid in order:
         person = people.pop(sid)
@@ -89,7 +93,7 @@ def roster(tabs, account_fn, config):
             acct = account_fn(person["matches"], config)
         except ValueError:
             acct = {"periods": [], "paid": 0, "due": 0, "error": "มีช่องยอดเงินที่ไม่ใช่ตัวเลข ตรวจในชีต"}
-        result.append({"student_id": sid, "name": person["name"], **acct})
+        result.append({"student_id": sid, "name": person["name"], "note": person["note"], **acct})
     return result
 
 
@@ -105,11 +109,11 @@ def read_workbook(raw):
     tabs = {}
     for ws in book.worksheets:
         title = header_key(ws.title)
-        if title in TABS:
+        if title in TABS or title == EXPENSE_TAB:
             tabs[title] = [["" if v is None else v for v in row] for row in ws.iter_rows(values_only=True)]
     book.close()
     if not tabs:
-        raise ValueError("ไม่พบแท็บชื่อ ปี1 ปี2 ปี3 หรือ ปี4 ในไฟล์")
+        raise ValueError("ไม่พบแท็บชื่อ ปี1–ปี4 หรือ รายจ่าย ในไฟล์")
     return tabs
 
 
@@ -241,3 +245,114 @@ def undo_plan(live, cells):
         changes.append({"year": year, "row": row, "column": col,
                         "new": "" if before in ("", None) else float(money(before))})
     return changes
+
+
+# ---------- Budget comparison (file vs sheet) ----------
+
+def _num(value):
+    """Lenient number for comparisons: accepts ฿, commas and blanks."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = re.sub(r"[^\d.\-]", "", str(value or ""))
+    try:
+        return float(text) if text not in ("", "-", ".") else 0.0
+    except ValueError:
+        return 0.0
+
+
+def _blank(row):
+    return not any(str(c).strip() for c in row)
+
+
+def ledger_summary(rows):
+    """Budget, expense total and line items from a รายจ่าย tab (sheet or Excel)."""
+    from ledger import field_for
+    rows = [list(r) for r in rows]
+    while rows and _blank(rows[-1]):
+        rows.pop()
+    if len(rows) < 2:
+        return None
+    fields = [field_for(str(h)) for h in rows[0]]
+    desc_i = fields.index("description") if "description" in fields else 0
+    amt_i = fields.index("amount") if "amount" in fields else 3
+    cat_i = fields.index("category") if "category" in fields else None
+    footer = rows[-1]
+    has_footer = not any(str(c).strip() for c in footer[:2])
+    body = rows[1:-1] if has_footer else rows[1:]
+    items = []
+    for r in body:
+        desc = str(r[desc_i]).strip() if desc_i < len(r) else ""
+        amount = _num(r[amt_i]) if amt_i < len(r) else 0.0
+        if desc or amount:
+            items.append({"description": desc, "amount": amount,
+                          "category": str(r[cat_i]).strip() if cat_i is not None and cat_i < len(r) else ""})
+    item_total = round(sum(i["amount"] for i in items), 2)
+    budget_rows = round(sum(_num(r[2]) for r in body if len(r) > 2), 2)
+
+    def footer_value(i, fallback):
+        # A formula saved without a calculated value reads as empty: use the row sum instead.
+        if not has_footer or len(footer) <= i or str(footer[i]).strip() in ("", "None"):
+            return fallback
+        return _num(footer[i])
+    budget = footer_value(2, budget_rows)
+    expense = footer_value(3, item_total)
+    return {"budget": budget, "expense": expense, "item_total": item_total, "items": items}
+
+
+def collected(rows):
+    """Money recorded in installment columns of one ปี tab."""
+    if not rows:
+        return 0.0
+    width = len(rows[0])
+    return round(sum(_num(r[c]) for _, r in student_rows(rows) for c in range(3, width - 1) if c < len(r)), 2)
+
+
+def budget_compare(sheet_ledger, sheet_years, file_tabs):
+    """Side-by-side figures and the expense lines that differ."""
+    lines = []
+
+    def add(label, a, b):
+        lines.append({"label": label, "sheet": a, "file": b,
+                      "match": a is None or b is None or abs(a - b) < 0.005})
+
+    file_ledger = ledger_summary(file_tabs[EXPENSE_TAB]) if EXPENSE_TAB in file_tabs else None
+    if file_ledger and sheet_ledger:
+        add("งบประมาณ", sheet_ledger["budget"], file_ledger["budget"])
+        add("รายจ่ายรวม", sheet_ledger["expense"], file_ledger["expense"])
+        add("คงเหลือ", round(sheet_ledger["budget"] - sheet_ledger["expense"], 2),
+            round(file_ledger["budget"] - file_ledger["expense"], 2))
+        add("จำนวนรายการรายจ่าย", float(len(sheet_ledger["items"])), float(len(file_ledger["items"])))
+    years_in_file = [y for y in TABS if y in file_tabs]
+    for y in years_in_file:
+        add(f"เงินที่เก็บได้ {y}", sheet_years.get(y), collected(file_tabs[y]))
+    if len(years_in_file) > 1:
+        add("เงินที่เก็บได้รวม (ปีที่มีในไฟล์)", round(sum(sheet_years.get(y) or 0 for y in years_in_file), 2),
+            round(sum(collected(file_tabs[y]) for y in years_in_file), 2))
+
+    warnings = []
+    for name, led in (("ชีต", sheet_ledger), ("ไฟล์", file_ledger)):
+        if led and abs(led["expense"] - led["item_total"]) >= 0.005:
+            warnings.append(f"ใน{name} ยอดรวมท้ายตาราง ({led['expense']:,.2f}) ไม่เท่ากับผลบวกรายการจริง ({led['item_total']:,.2f})")
+
+    expense_diff = []
+    if file_ledger and sheet_ledger:
+        def key(i):
+            return header_key(i["description"])
+        sheet_items = {}
+        for i in sheet_ledger["items"]:
+            sheet_items.setdefault(key(i), []).append(i)
+        file_items = {}
+        for i in file_ledger["items"]:
+            file_items.setdefault(key(i), []).append(i)
+        for k in list(dict.fromkeys(list(sheet_items) + list(file_items))):
+            a, b = sheet_items.get(k, []), file_items.get(k, [])
+            desc = (a or b)[0]["description"]
+            sa, sb = round(sum(i["amount"] for i in a), 2), round(sum(i["amount"] for i in b), 2)
+            if not a:
+                expense_diff.append({"description": desc, "kind": "มีในไฟล์ ไม่มีในชีต", "sheet": None, "file": sb})
+            elif not b:
+                expense_diff.append({"description": desc, "kind": "มีในชีต ไม่มีในไฟล์", "sheet": sa, "file": None})
+            elif abs(sa - sb) >= 0.005:
+                expense_diff.append({"description": desc, "kind": "ยอดไม่ตรง", "sheet": sa, "file": sb})
+    return {"lines": lines, "warnings": warnings, "expense_diff": expense_diff,
+            "has_ledger": bool(file_ledger)}

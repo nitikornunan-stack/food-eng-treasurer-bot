@@ -231,13 +231,30 @@ export default function PaymentDesk({ request, onAuthError, onSaved }) {
     </form>
 
     <details className="desk-import">
-      <summary><FileSpreadsheet size={16}/> นำเข้าไฟล์ Excel ที่บันทึกไว้</summary>
-      <p className="desk-hint">ใช้ไฟล์ .xlsx ที่มีแท็บชื่อ ปี1–ปี4 หน้าตาเหมือนชีต (คอลัมน์ A รหัส, B ชื่อ แล้วตามด้วยคอลัมน์เดือน) ระบบจับคู่ด้วยรหัสนักศึกษาและชื่อเดือน แล้วแสดงรายการที่จะเปลี่ยนให้ตรวจก่อน ยังไม่บันทึกจนกว่าจะกดยืนยัน</p>
+      <summary><FileSpreadsheet size={16}/> เทียบและนำเข้าไฟล์ Excel</summary>
+      <p className="desk-hint">เลือกไฟล์ .xlsx ที่มีแท็บ ปี1–ปี4 และ/หรือ รายจ่าย หน้าตาเหมือนชีต ระบบจะเทียบงบประมาณ รายจ่าย และเงินที่เก็บได้กับชีตให้ดูว่าตรงไหนไม่ตรง ส่วนยอดรายเดือนของนักศึกษาจะแสดงรายการที่จะเปลี่ยนให้ตรวจ ยังไม่บันทึกจนกว่าจะกดยืนยัน</p>
       <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={busy}
         onChange={e => preview(e.target.files?.[0] || null)}/>
       {plan && <div className="desk-plan">
+        {plan.compare && plan.compare.lines.length > 0 && <div className="compare">
+          <h3>เทียบยอดชีตกับไฟล์ {plan.compare.lines.every(l => l.match) ? '· ตรงกันทุกบรรทัด' : `· ไม่ตรง ${plan.compare.lines.filter(l => !l.match).length} บรรทัด`}</h3>
+          <div className="desk-table"><table>
+            <thead><tr><th>รายการ</th><th>ในชีต</th><th>ในไฟล์</th><th>ส่วนต่าง</th></tr></thead>
+            <tbody>{plan.compare.lines.map(l => <tr key={l.label} className={l.match ? '' : 'decrease'}>
+              <td>{l.match ? '✓ ' : '✗ '}{l.label}</td><td>{l.sheet?.toLocaleString() ?? '—'}</td><td>{l.file?.toLocaleString() ?? '—'}</td>
+              <td>{l.match || l.sheet == null || l.file == null ? '' : (l.file - l.sheet > 0 ? '+' : '') + (l.file - l.sheet).toLocaleString()}</td></tr>)}</tbody>
+          </table></div>
+          {plan.compare.warnings.map(w => <p key={w} className="desk-error">{w}</p>)}
+          {plan.compare.expense_diff.length > 0 && <>
+            <p>รายการรายจ่ายที่ไม่ตรง {plan.compare.expense_diff.length} รายการ (แก้ในชีตหรือในไฟล์ให้ตรงกัน)</p>
+            <div className="desk-table"><table>
+              <thead><tr><th>รายการ</th><th>ปัญหา</th><th>ในชีต</th><th>ในไฟล์</th></tr></thead>
+              <tbody>{plan.compare.expense_diff.map((d, i) => <tr key={i}><td>{d.description}</td><td>{d.kind}</td>
+                <td>{d.sheet?.toLocaleString() ?? '—'}</td><td>{d.file?.toLocaleString() ?? '—'}</td></tr>)}</tbody>
+            </table></div></>}
+        </div>}
         {plan.notes.map(n => <p key={n} className="desk-hint">{n}</p>)}
-        {plan.changes.length === 0 ? <p>ข้อมูลในไฟล์ตรงกับชีตแล้ว ไม่มีอะไรต้องเปลี่ยน</p> : <>
+        {plan.changes.length === 0 ? <p>ยอดรายเดือนของนักศึกษาในไฟล์ตรงกับชีตแล้ว ไม่มีอะไรต้องนำเข้า</p> : <>
           <p>จะเปลี่ยน {plan.changes.length} ช่อง</p>
           <div className="desk-table"><table>
             <thead><tr><th>ชื่อ</th><th>ปี</th><th>เดือน</th><th>ในชีต</th><th>ในไฟล์</th></tr></thead>

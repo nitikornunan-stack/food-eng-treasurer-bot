@@ -1,5 +1,6 @@
 import SlipReview from './components/SlipReview'
 import PaymentDesk from './components/PaymentDesk'
+import ExpenseCategories, { CategoryPicker } from './components/ExpenseCategories'
 import React, { useState, useEffect, useRef } from 'react'
 import { ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts'
 import {
@@ -52,6 +53,7 @@ const Dashboard = ({ onAuthError, request, demo }) => {
   const [searchTerm, setSearchTerm] = useState('')
   const [studentTab, setStudentTab] = useState('all')
   const [selectedYear, setSelectedYear] = useState('all') // For year filter
+  const [sortBy, setSortBy] = useState('due')
   const [expandedYears, setExpandedYears] = useState({}) // Per-year breakdown accordion state
   const [showExpenseModal, setShowExpenseModal] = useState(false)
   const [expenseForm, setExpenseForm] = useState({ description: '', category: '', amount: '' })
@@ -65,6 +67,15 @@ const Dashboard = ({ onAuthError, request, demo }) => {
   const [aiMessages, setAiMessages] = useState([])
   const [aiInput, setAiInput] = useState('')
   const [aiLoading, setAiLoading] = useState(false)
+  const [aiProblem, setAiProblem] = useState('')
+
+  useEffect(() => {
+    if (activeTab !== 'ai' || demo) return
+    let active = true
+    request('/api/ai/status').then(r => r.json()).then(v => { if (active) setAiProblem(v.ok ? '' : (v.detail || '')) })
+      .catch(err => { if (err instanceof AuthError) onAuthError?.() })
+    return () => { active = false }
+  }, [activeTab])
 
   // Vault Management State
   const [isEditingVault, setIsEditingVault] = useState(false)
@@ -106,8 +117,10 @@ const Dashboard = ({ onAuthError, request, demo }) => {
         total_expense_summary: resData.total_expense_summary || 0,
         net_cash_in_treasury: resData.net_cash_in_treasury || 0,
         students: resData.students || [],
+        people: resData.people || [],
         expense_chart_data: resData.expense_chart_data || [],
         expenses: resData.expenses || [],
+        expense_categories: resData.expense_categories || [],
         starting_cash: resData.starting_cash || 0,
         starting_cash_editable: resData.starting_cash_editable !== false,
         per_year_data: resData.per_year_data || {},
@@ -240,7 +253,7 @@ const Dashboard = ({ onAuthError, request, demo }) => {
         body: JSON.stringify({ message: aiInput })
       })
       const result = await response.json()
-      if (!response.ok || !result.response) throw new Error('AI unavailable')
+      if (!response.ok || !result.response) throw new Error(typeof result.detail === 'string' ? result.detail : 'ขออภัย มีปัญหาในการเชื่อมต่อ AI')
       setAiMessages(prev => [...prev, { role: 'assistant', content: result.response }])
     } catch (err) {
       if (err instanceof AuthError) {
@@ -248,12 +261,19 @@ const Dashboard = ({ onAuthError, request, demo }) => {
         return
       }
       console.error('❌ AI Chat error:', err)
-      setAiMessages(prev => [...prev, { role: 'assistant', content: 'ขออภัย มีปัญหาในการเชื่อมต่อ AI' }])
+      setAiMessages(prev => [...prev, { role: 'assistant', content: err.message || 'ขออภัย มีปัญหาในการเชื่อมต่อ AI' }])
     } finally {
       setAiLoading(false)
     }
   }
 
+  const people = data.people || []
+  const squash = v => String(v || '').replace(/\s+/g, '').toLowerCase()
+  const peopleMatch = (p, key) => key === 'all' || (key === 'pending' && p.due > 0) || (key === 'paid' && p.due <= 0) || (key === 'left' && !!p.note)
+  const countPeople = key => people.filter(p => peopleMatch(p, key)).length
+  const visiblePeople = people
+    .filter(p => peopleMatch(p, studentTab) && (!searchTerm || squash(p.name).includes(squash(searchTerm)) || p.student_id.includes(searchTerm.trim())))
+    .sort((a, b) => sortBy === 'name' ? a.name.localeCompare(b.name, 'th') : sortBy === 'id' ? a.student_id.localeCompare(b.student_id) : b.due - a.due || a.name.localeCompare(b.name, 'th'))
   const filteredStudents = data.students.filter(student => {
     const matchesSearch = (student.name || '').toLowerCase().includes(searchTerm.toLowerCase())
     const matchesYear = selectedYear === 'all' || student.year === selectedYear
@@ -404,31 +424,12 @@ const Dashboard = ({ onAuthError, request, demo }) => {
               </CardContent>
             </Card>
 
-            {/* Status Cards */}
-            <div className="grid grid-cols-2 gap-3">
-              <p className="col-span-2">รายชื่อไม่ซ้ำ {new Set(data.students.map(s=>s.name.trim())).size} ชื่อ</p>
-              <Card><CardContent className="p-4 text-center"><p>ไม่มีงวดที่ต้องชำระ</p><strong>{data.students.filter(s=>s.status==='not_due').length}</strong></CardContent></Card>
-              <Card className="border-border">
-                <CardContent className="p-4 text-center">
-                  <Users className="w-5 h-5 mx-auto mb-2 text-muted-foreground" />
-                  <p className="text-xs text-muted-foreground font-medium mb-1">ระเบียนรายปี</p>
-                  <p className="text-2xl font-extrabold">{data.students.length}</p>
-                </CardContent>
-              </Card>
-              <Card className="border-success/30 bg-success/5">
-                <CardContent className="p-4 text-center">
-                  <CheckCircle2 className="w-5 h-5 mx-auto mb-2 text-success" />
-                  <p className="text-xs text-muted-foreground font-medium mb-1">จ่ายครบ</p>
-                  <p className="text-2xl font-extrabold text-success">{paidCount}</p>
-                </CardContent>
-              </Card>
-              <Card className="border-destructive/30 bg-destructive/5">
-                <CardContent className="p-4 text-center">
-                  <Clock3 className="w-5 h-5 mx-auto mb-2 text-destructive" />
-                  <p className="text-xs text-muted-foreground font-medium mb-1">ค้างจ่าย</p>
-                  <p className="text-2xl font-extrabold text-destructive">{pendingCount}</p>
-                </CardContent>
-              </Card>
+            {/* Status Cards (one count per person, not per year record) */}
+            <div className="grid grid-cols-2 gap-3 people-stats">
+              <Card><CardContent className="p-4 text-center"><Users className="w-5 h-5 mx-auto mb-2 text-muted-foreground"/><p className="text-xs text-muted-foreground font-medium mb-1">นักศึกษาในรุ่น</p><p className="text-2xl font-extrabold">{people.length}</p></CardContent></Card>
+              <Card className="border-success/30 bg-success/5"><CardContent className="p-4 text-center"><CheckCircle2 className="w-5 h-5 mx-auto mb-2 text-success"/><p className="text-xs text-muted-foreground font-medium mb-1">ไม่มียอดค้าง</p><p className="text-2xl font-extrabold text-success">{people.filter(p=>p.due<=0).length}</p></CardContent></Card>
+              <Card className="border-destructive/30 bg-destructive/5"><CardContent className="p-4 text-center"><Clock3 className="w-5 h-5 mx-auto mb-2 text-destructive"/><p className="text-xs text-muted-foreground font-medium mb-1">ค้างจ่าย</p><p className="text-2xl font-extrabold text-destructive">{people.filter(p=>p.due>0).length}</p><small className="text-muted-foreground">รวม {people.reduce((a,p)=>a+p.due,0).toLocaleString()} ฿</small></CardContent></Card>
+              <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground font-medium mb-1">พ้นสภาพ / ลาออก</p><p className="text-2xl font-extrabold">{people.filter(p=>p.note).length}</p></CardContent></Card>
             </div>
 
             {/* Expense Chart + Add Expense */}
@@ -448,133 +449,38 @@ const Dashboard = ({ onAuthError, request, demo }) => {
                 </Button>
               </CardHeader>
               <CardContent>
-                {data.expense_chart_data.length ? (
-                  <ul className="expense-shares">{data.expense_chart_data.map(({name,value})=>{
-                    const share = data.total_expense_summary > 0 ? value / data.total_expense_summary * 100 : null
-                    const count = data.expenses.filter(e=>e.amount>0 && e.category===name).length
-                    return <li key={name}><strong>{name}</strong> · {share===null?'—':share.toLocaleString('th-TH',{maximumFractionDigits:1})+'%'}
-                      <p>{count} รายการ · {value.toLocaleString()} บาท</p>
-                      {share!==null && <progress aria-label={name} max="100" value={share}/>}</li>
-                  })}</ul>
-                ) : <p>ยังไม่มีข้อมูลรายจ่าย</p>}
+                <ExpenseCategories data={data} request={request} onAuthError={onAuthError} onSaved={fetchData}/>
               </CardContent>
             </Card>
 
-            {/* Students Section */}
-            <Card className="animate-slide-up">
+            {/* Classmates: one row per person across ปี1-ปี4 */}
+            <Card className="animate-slide-up classmates">
               <CardHeader className="pb-3">
-                <div className="flex flex-col gap-3">
-                  <CardTitle className="text-lg font-bold text-primary flex items-center gap-2">
-                    <Users className="w-5 h-5" />
-                    รายชื่อเพื่อนร่วมรุ่น
-                  </CardTitle>
-                  <Input
-                    type="text"
-                    placeholder="🔍 ค้นหาชื่อ..."
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="bg-background border-border"
-                  />
-                </div>
-                <div className="flex gap-2 mt-2 flex-wrap">
-                  {[
-                    { key: 'all', label: 'ทุกชั้นปี' },
-                    { key: 'ปี1', label: 'ปี 1' },
-                    { key: 'ปี2', label: 'ปี 2' },
-                    { key: 'ปี3', label: 'ปี 3' },
-                    { key: 'ปี4', label: 'ปี 4' },
-                  ].map(({ key, label }) => {
-                    const count = key === 'all' ? data.students.length : data.students.filter(s => s.year === key).length
-                    return (
-                      <button
-                        key={key}
-                        onClick={() => setSelectedYear(key)}
-                        className={cn(
-                          FOCUS_RING,
-                          "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border",
-                          selectedYear === key
-                            ? "bg-primary text-primary-foreground border-primary"
-                            : "border-border text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        {label} ({count})
-                      </button>
-                    )
-                  })}
-                </div>
-                <div className="flex flex-wrap gap-2 mt-2">
-                  <button className="btn" aria-pressed={studentTab==='not_due'} onClick={()=>setStudentTab('not_due')}>ไม่มีงวด</button>
-                  <button
-                    onClick={() => setStudentTab('all')}
-                    className={cn(
-                      FOCUS_RING,
-                      "flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all border",
-                      studentTab === 'all'
-                        ? "bg-primary text-primary-foreground border-primary"
-                        : "border-border text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    ทั้งหมด
-                  </button>
-                  <button
-                    onClick={() => setStudentTab('paid')}
-                    className={cn(
-                      FOCUS_RING,
-                      "flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all border",
-                      studentTab === 'paid'
-                        ? "bg-success/20 text-success border-success/30"
-                        : "border-border text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    จ่ายแล้ว
-                  </button>
-                  <button
-                    onClick={() => setStudentTab('pending')}
-                    className={cn(
-                      FOCUS_RING,
-                      "flex-1 py-2 px-3 rounded-lg text-sm font-semibold transition-all border",
-                      studentTab === 'pending'
-                        ? "bg-destructive/20 text-destructive border-destructive/30"
-                        : "border-border text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    ค้างจ่าย
-                  </button>
+                <CardTitle className="text-lg font-bold text-primary flex items-center gap-2"><Users className="w-5 h-5"/>รายชื่อเพื่อนร่วมรุ่น</CardTitle>
+                <Input type="search" placeholder="ค้นหาชื่อหรือรหัสนักศึกษา" value={searchTerm} onChange={e=>setSearchTerm(e.target.value)} className="bg-background border-border mt-2"/>
+                <div className="flex flex-wrap gap-2 mt-2" role="group" aria-label="กรองรายชื่อ">
+                  {[['all','ทั้งหมด'],['pending','ค้างจ่าย'],['paid','ไม่มียอดค้าง'],['left','พ้นสภาพ / ลาออก']].map(([key,label])=>
+                    <button key={key} className="btn" aria-pressed={studentTab===key} onClick={()=>setStudentTab(key)}>{label} ({countPeople(key)})</button>)}
+                  <label className="sort-by">เรียง <select value={sortBy} onChange={e=>setSortBy(e.target.value)}><option value="due">ค้างมากไปน้อย</option><option value="name">ชื่อ ก-ฮ</option><option value="id">รหัส</option></select></label>
                 </div>
               </CardHeader>
               <CardContent>
-                <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
-                  {filteredStudents.map((student, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between p-4 rounded-xl bg-secondary/5 border border-border hover:border-secondary/30 transition-all hover:translate-x-1"
-                    >
-                      <div className="flex-1">
-                        <p className="font-semibold">{student.name}</p>
-                        <p className="text-xs text-muted-foreground">{student.year}</p>
-                        <p className="text-sm font-medium mt-1">
-                          ยอดจ่าย: {(student.amount_paid || 0).toLocaleString()} ฿
-                        </p>
-                      </div>
-                      <div className="flex flex-col items-end gap-2">
-                        <Badge
-                          variant={student.status === 'not_due' ? 'outline' : student.status === 'paid' ? 'secondary' : 'destructive'}
-                          className="text-xs"
-                        >
-                          {student.status_text || (student.status === 'paid' ? '✅ จ่ายแล้ว' : '⏳ ค้างจ่าย')}
-                        </Badge>
-                        {student.status === 'pending' && (
-                          <small className="text-muted-foreground">ยังไม่ได้เชื่อม LINE รายบุคคล</small>
-                        )}
-                      </div>
+                <ul className="people-list">
+                  {visiblePeople.map(p=><li key={p.student_id}><details>
+                    <summary>
+                      <span className="who"><strong>{p.name}</strong><small>{p.student_id}{p.note?' · '+p.note:''}</small></span>
+                      <span className={cn('owe', p.due>0 ? 'text-destructive' : 'text-success')}>{p.due>0 ? `ค้าง ${p.due.toLocaleString()} ฿` : 'ไม่มียอดค้าง'}</span>
+                    </summary>
+                    <div className="person-detail">
+                      <table><thead><tr><th>ปี</th><th>จ่ายแล้ว</th><th>ค้าง</th></tr></thead>
+                        <tbody>{Object.entries(p.years).map(([y,v])=><tr key={y}><td>{y}</td><td>{v.paid.toLocaleString()}</td><td>{v.due ? v.due.toLocaleString() : '—'}</td></tr>)}</tbody></table>
+                      {p.owed.length>0 && <p>งวดที่ค้าง: {p.owed.join(', ')}</p>}
+                      {p.error && <p className="text-destructive">{p.error}</p>}
                     </div>
-                  ))}
-                  {filteredStudents.length === 0 && (
-                    <div className="text-center py-8 text-muted-foreground">
-                      <p className="text-sm">ไม่พบข้อมูล</p>
-                    </div>
-                  )}
-                </div>
+                  </details></li>)}
+                </ul>
+                {visiblePeople.length===0 && <p className="text-center py-8 text-sm text-muted-foreground">ไม่พบรายชื่อ</p>}
+                <p className="text-xs text-muted-foreground mt-3">นับเฉพาะงวดที่ถึงเดือนแล้ว งวดของเดือนข้างหน้ายังไม่นับเป็นยอดค้าง</p>
               </CardContent>
             </Card>
 
@@ -712,6 +618,7 @@ const Dashboard = ({ onAuthError, request, demo }) => {
         {/* AI Chat Tab */}
         {activeTab === 'ai' && (
           <div className="pt-4 flex flex-col h-[calc(100vh-8rem)] animate-slide-up">
+            {aiProblem && <p role="alert" className="demo-note mb-3">{aiProblem}</p>}
             <div className="text-center mb-4">
               <h2 className="text-xl font-extrabold text-primary flex items-center justify-center gap-2">
                 <Bot className="w-5 h-5" />
@@ -794,13 +701,9 @@ const Dashboard = ({ onAuthError, request, demo }) => {
             </div>
             <div className="space-y-2">
               <label htmlFor="expense-category" className="text-sm text-muted-foreground font-medium">หมวดหมู่</label>
-              <Input
-                type="text"
-                required
-                id="expense-category" disabled={addExpenseLoading} value={expenseForm.category}
-                onChange={(e) => setExpenseForm({ ...expenseForm, category: e.target.value })}
-                className="bg-background border-border"
-              />
+              <CategoryPicker id="expense-category" required disabled={addExpenseLoading}
+                categories={data.expense_categories?.length ? data.expense_categories : ['กิจกรรม', 'อื่นๆ']}
+                value={expenseForm.category} onChange={category => setExpenseForm({ ...expenseForm, category })}/>
             </div>
             <div className="space-y-2">
               <label htmlFor="expense-amount" className="text-sm text-muted-foreground font-medium">จำนวนเงิน</label>

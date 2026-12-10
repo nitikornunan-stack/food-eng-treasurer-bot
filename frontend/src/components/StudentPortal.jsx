@@ -14,6 +14,13 @@ const example = {paid:150, due:250, corrections:[{
 const baht = value=>Number(value).toLocaleString('th-TH',{maximumFractionDigits:2})
 const periodKey = p=>p.year+'-'+p.column
 const isFilePreview = window.location.protocol === 'file:'
+const cents = v=>Math.round(Number(v||0)*100)
+// Oldest unpaid installment first.
+function allocate(owed,total){
+  let left=cents(total); const out={}
+  for(const p of owed){ if(left<=0)break; const take=Math.min(left,cents(p.due)); if(take>0){out[periodKey(p)]=String(take/100);left-=take} }
+  return out
+}
 async function call(path,body) {
   let response
   try {
@@ -46,6 +53,8 @@ export default function StudentPortal() {
   const [correction,setCorrection]=useState(null)
   const [file,setFile]=useState(null)
   const receiptInput=useRef(null)
+  const [quick,setQuick]=useState('')
+  const [open,setOpen]=useState({})
   const [ticket,setTicket]=useState('')
   const [ticketStatus,setTicketStatus]=useState('')
   const [error,setError]=useState('')
@@ -87,7 +96,11 @@ export default function StudentPortal() {
       setTicket(result.receipt);setTicketStatus(result.status);setFile(null)
     })
   }
-  function reset() { setAccount(null);setIdentity({name:'',student_id:'',code:''});setFile(null);setTicket('');setDemo(false);setSelected({});setAmount('');setReference('');setCorrection(null);setError('') }
+  function quickFill(value) {
+    setQuick(value)
+    update(allocate(account.periods.filter(p=>p.due>0),value))
+  }
+  function reset() { setQuick('');setOpen({});setAccount(null);setIdentity({name:'',student_id:'',code:''});setFile(null);setTicket('');setDemo(false);setSelected({});setAmount('');setReference('');setCorrection(null);setError('') }
   function openExample() {
     setDemo(true)
     setIdentity({name:'นักศึกษาตัวอย่าง',student_id:'000001',code:''})
@@ -132,11 +145,31 @@ export default function StudentPortal() {
       <form className="student-card" onChange={()=>setError('')} onSubmit={submit}><fieldset disabled={busy}><legend>เลือกเดือนที่ต้องการจ่าย</legend>
       {correction ? <><p>{correction.note}</p><p>แก้เฉพาะงวด ยอดโอนเดิม {baht(correction.amount)} บาท ใช้ภาพสลิปเดิม</p></> :
         <p>เลือกได้หลายเดือน ข้ามปี หรือแบ่งจ่ายบางส่วน</p>}
-      {account.periods.map(p=>{const k=periodKey(p);return <div className="period" key={k}>
-        <label><input type="checkbox" disabled={!p.due} checked={k in selected} onChange={e=>{const next={...selected};if(e.target.checked)next[k]=p.due;else delete next[k];update(next)}}/> {p.year} · {p.month}</label>
-        <small>จ่ายแล้ว {baht(p.paid)} · เหลือ {baht(p.due)} บาท</small>
-        {k in selected && <label>ยอดลงงวด {p.month}<input type="number" required min=".01" max={p.due} step=".01" value={selected[k]} onChange={e=>update({...selected,[k]:e.target.value})}/></label>}
-      </div>})}
+      {(()=>{
+        const owed=account.periods.filter(p=>p.due>0)
+        if(!owed.length) return <p>ไม่มีงวดที่ค้างจ่ายตอนนี้ งวดของเดือนที่ยังไม่ถึงจะขึ้นเมื่อถึงเดือนนั้น</p>
+        const years=[...new Set(owed.map(p=>p.year))]
+        return <>
+          <label>ยอดที่จะโอน (บาท) · ระบบลงงวดที่ค้างนานสุดให้ก่อน
+            <input type="number" min="0" step=".01" inputMode="decimal" value={quick} onChange={e=>quickFill(e.target.value)} placeholder={`ค้างทั้งหมด ${baht(account.due)}`}/></label>
+          <div className="quick-pay">
+            <button type="button" className="btn" onClick={()=>quickFill(String(owed[0].due))}>งวดเก่าสุด {baht(owed[0].due)} บาท</button>
+            <button type="button" className="btn" onClick={()=>quickFill(String(account.due))}>ทั้งหมด {baht(account.due)} บาท</button>
+          </div>
+          <p className="hint">หรือกดเปิดดูแต่ละปีเพื่อเลือกเดือนเอง</p>
+          {years.map(year=>{
+            const list=owed.filter(p=>p.year===year)
+            const picked=list.filter(p=>periodKey(p) in selected).length
+            return <details key={year} className="owed-year" open={!!open[year]} onToggle={e=>setOpen(o=>({...o,[year]:e.currentTarget.open}))}>
+              <summary><span>{year} · ค้าง {list.length} งวด</span><span>{baht(list.reduce((a,p)=>a+p.due,0))} บาท{picked?` · เลือก ${picked}`:''}</span></summary>
+              {list.map(p=>{const k=periodKey(p);return <div className="period" key={k}>
+                <label><input type="checkbox" checked={k in selected} onChange={e=>{const next={...selected};if(e.target.checked)next[k]=String(p.due);else delete next[k];setQuick('');update(next)}}/> {p.month.trim()} <small>{p.paid?`จ่ายแล้ว ${baht(p.paid)} · `:''}ค้าง {baht(p.due)} บาท</small></label>
+                {k in selected && <input type="number" aria-label={`ยอดลงงวด ${p.month}`} required min=".01" max={p.due} step=".01" value={selected[k]} onChange={e=>update({...selected,[k]:e.target.value})}/>}
+              </div>})}
+            </details>})}
+          {total>0 && <p className="picked">งวดที่เลือก: {owed.filter(p=>periodKey(p) in selected).map(p=>`${p.year} ${p.month.trim()}`).join(', ')}</p>}
+        </>
+      })()}
       <p>รวมงวดที่เลือก <strong>{baht(total)} บาท</strong></p>
       {!correction && <><label>ยอดโอนตามสลิป (บาท)<input type="number" min=".01" step=".01" required value={amount} onChange={e=>setAmount(e.target.value)}/></label>
       <label>เลขอ้างอิงธุรกรรม (ถ้าเห็นในสลิป)<input maxLength={120} value={reference} onChange={e=>setReference(e.target.value)}/></label>

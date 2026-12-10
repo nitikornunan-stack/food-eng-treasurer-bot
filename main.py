@@ -10,6 +10,7 @@ import threading
 import slip_review as review
 import student_portal as portal
 import treasurer_desk as desk
+import schedule
 from fastapi.responses import Response
 from receipt_storage import checked_image, configured_receipts
 from collections import deque
@@ -487,6 +488,24 @@ def handle_image(event):
         except Exception as reply_err:
             print(f"❌ Failed to send error reply: {str(reply_err)}")
 
+def people_summary(tabs):
+    """One entry per student across all ปี tabs: what they paid and which started months are still owed."""
+    people = []
+    for person in desk.roster(tabs, portal.account, EXPECTED_AMOUNTS):
+        years = {}
+        for p in person["periods"]:
+            y = years.setdefault(p["year"], {"paid": 0.0, "due": 0.0})
+            y["paid"] += p["paid"]
+            y["due"] += p["due"]
+        people.append({
+            "student_id": person["student_id"], "name": person["name"], "note": person.get("note", ""),
+            "paid": person["paid"], "due": person["due"], "error": person.get("error", ""),
+            "owed": [f'{p["year"]} {p["month"].strip()}' for p in person["periods"] if p["due"] > 0],
+            "years": {k: {"paid": round(v["paid"], 2), "due": round(v["due"], 2)} for k, v in years.items()},
+        })
+    return people
+
+
 def get_realtime_data():
     expense_sheet = sheet.worksheet("รายจ่าย")
     
@@ -510,7 +529,7 @@ def get_realtime_data():
     starting_cash_editable = not str(starting_cash_formula).startswith("=")
 
     # วนลูปเก็บรายละเอียดค่าใช้จ่ายจริง (ข้ามหัวตารางและบรรทัดสรุปผลท้ายสุด)
-    for row in expense_rows[1:-1]:
+    for sheet_row, row in enumerate(expense_rows[1:footer], start=2):
         if not row or len(row) < 3:
             continue
         
@@ -545,6 +564,7 @@ def get_realtime_data():
                 category_map[cat] = category_map.get(cat, 0.0) + amount_val
             
             expenses_list.append({
+                "row": sheet_row,
                 "description": desc,
                 "category": cat,
                 "amount": amount_val,
@@ -553,6 +573,7 @@ def get_realtime_data():
 
     # 2. ประมวลผลข้อมูลแต่ละชั้นปีแบบ Real-time (ไม่ใช้เลขค่าคงที่ล็อกตายตัว)
     years = ["ปี1", "ปี2", "ปี3", "ปี4"]
+    tabs_seen = {}
     all_students = []
     per_year_data = {}
     
@@ -588,10 +609,12 @@ def get_realtime_data():
                 "students_count": 0,
                 "paid_count": 0,
                 "pending_count": 0,
-                "installments": [{"column": c, "month": headers[c-1]} for c in sorted(expected_config) if 4 <= c <= total_col_idx],
+                "installments": [{"column": c, "month": headers[c-1], "future": schedule.is_future(year_sheet_name, headers[c-1])}
+                                 for c in sorted(expected_config) if 4 <= c <= total_col_idx],
                 "monthly_data": {headers[col_idx]: 0.0 for col_idx in range(3, total_col_idx) if col_idx < len(headers)}
             }
 
+            tabs_seen[year_sheet_name] = (year_sheet, rows)
             year_active_students = 0
             year_paid_count = 0
             year_pending_count = 0
@@ -633,8 +656,8 @@ def get_realtime_data():
                     if col_idx < len(headers):
                         per_year_data[year_sheet_name]["monthly_data"][headers[col_idx]] += cell_val
 
-                    # ถ้าไม่มีค่าที่คาดหวัง (คอลัมน์ไม่อยู่ใน config) ให้ข้าม
-                    if month_expected == 0:
+                    # ถ้าไม่มีค่าที่คาดหวัง (คอลัมน์ไม่อยู่ใน config) หรือยังไม่ถึงเดือนของงวดนี้ ให้ข้าม
+                    if month_expected == 0 or (col_idx < len(headers) and schedule.is_future(year_sheet_name, headers[col_idx])):
                         continue
                     
                     # เงื่อนไขสถานะพิเศษ: ถ้าช่องว่าง ไม่นับว่าค้างจ่าย
@@ -701,8 +724,10 @@ def get_realtime_data():
         "total_expense_summary": total_expense,
         "net_cash_in_treasury": net_cash,
         "students": all_students,
+        "people": people_summary(tabs_seen),
         "expenses": expenses_list, # รายละเอียดประวัติค่าใช้จ่ายทั้งหมดส่งไปดึงขึ้นตารางเรียลไทม์
-        "expense_chart_data": [{"name": k, "value": round(v, 2)} for k, v in category_map.items()], # ส่งไปวาดรูปวงกลมสัดส่วนค่าใช้จ่ายเรียลไทม์
+        "expense_chart_data": sorted(({"name": k, "value": round(v, 2)} for k, v in category_map.items()), key=lambda x: -x["value"]),
+        "expense_categories": EXPENSE_CATEGORIES + sorted({e["category"] for e in expenses_list} - set(EXPENSE_CATEGORIES)), # ส่งไปวาดรูปวงกลมสัดส่วนค่าใช้จ่ายเรียลไทม์
         "starting_cash": total_starting_funds,
         "starting_cash_editable": starting_cash_editable,
         "per_year_data": per_year_data,
@@ -717,6 +742,43 @@ def get_dashboard_summary(_auth=Depends(require_dashboard_auth)):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (APIError, RequestException, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="อ่านข้อมูลจาก Google Sheets ไม่สำเร็จ") from exc
+
+
+EXPENSE_CATEGORIES = ["กิจกรรม", "ของที่ระลึก / ของขวัญ", "อาหารและเครื่องดื่ม", "วัสดุอุปกรณ์",
+                      "ค่าเดินทาง", "สนับสนุนรุ่น / สมทบ", "อื่นๆ"]
+
+
+class ExpenseCategory(BaseModel):
+    row: int = Field(ge=2, le=5000)
+    description: str = Field(max_length=500)
+    category: str = Field(min_length=1, max_length=60)
+
+
+@app.post("/api/expenses/category")
+def set_expense_category(body: ExpenseCategory, _auth=Depends(require_dashboard_auth)):
+    """Change one expense's category. The description must still match that row,
+    so an inserted/deleted row in the sheet can never make us edit the wrong line."""
+    category = body.category.strip()
+    if not category or category.startswith(("=", "+", "-", "@")):
+        raise HTTPException(422, "ชื่อหมวดไม่ถูกต้อง")
+    with _sheet_write_lock:
+        try:
+            ws = sheet.worksheet(TAB_MAPPING["expenses"])
+            rows = ws.get_all_values(value_render_option="UNFORMATTED_VALUE")
+            fields = [field_for(str(h)) for h in rows[0]]
+            if fields.count("category") != 1 or fields.count("description") != 1:
+                raise HTTPException(409, "หาคอลัมน์หมวดหมู่ในชีตรายจ่ายไม่เจอ")
+            if body.row > footer_index(rows) or body.row - 1 >= len(rows):
+                raise HTTPException(409, "รายการนี้ไม่อยู่ในชีตแล้ว กดอัปเดตข้อมูลก่อน")
+            row = rows[body.row - 1]
+            if str(row[fields.index("description")]).strip() != body.description.strip():
+                raise HTTPException(409, "รายการในชีตเปลี่ยนไปแล้ว กดอัปเดตข้อมูลก่อนแล้วลองใหม่")
+            sheet.batch_update({"requests": [review.write(ws.id, body.row - 1, fields.index("category"), [category])]})
+            return {"success": True}
+        except LedgerLayoutError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (APIError, RequestException) as exc:
+            raise HTTPException(503, "บันทึกหมวดไม่สำเร็จ ลองใหม่อีกครั้ง") from exc
 
 
 @app.post("/api/expenses/add")
@@ -1122,7 +1184,13 @@ def desk_payment(body: DeskPayment, _auth=Depends(require_dashboard_auth)):
 def desk_import_preview(body: DeskImport, _auth=Depends(require_dashboard_auth)):
     try:
         upload = desk.read_workbook(_decode_xlsx(body.file))
-        return desk.import_plan(load_tabs(with_formulas=True), upload)
+        live = load_tabs(with_formulas=True)
+        plan = desk.import_plan(live, upload)
+        sheet_ledger = desk.ledger_summary(sheet.worksheet(TAB_MAPPING["expenses"]).get_all_values(
+            value_render_option="UNFORMATTED_VALUE", date_time_render_option="FORMATTED_STRING"))
+        sheet_years = {y: desk.collected(v[1]) for y, v in live.items()}
+        plan["compare"] = desk.budget_compare(sheet_ledger, sheet_years, upload)
+        return plan
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     except (APIError, RequestException) as exc:
@@ -1237,6 +1305,29 @@ def desk_export(_auth=Depends(require_dashboard_auth)):
                     headers={"Content-Disposition": f'attachment; filename="treasury-{stamp}.xlsx"', "Cache-Control": "no-store"})
 
 
+def ai_problem(err):
+    """Explain a Gemini failure in plain Thai so the treasurer knows what to fix."""
+    text = str(err)
+    print(f"❌ Gemini error: {text[:300]}")
+    if not os.getenv("GEMINI_API_KEY"):
+        return "ยังไม่ได้ตั้งคีย์ AI (GEMINI_API_KEY) ในเซิร์ฟเวอร์"
+    if "API key not valid" in text or "UNAUTHENTICATED" in text or "PERMISSION_DENIED" in text:
+        return ("คีย์ AI (GEMINI_API_KEY) ใช้ไม่ได้ ต้องสร้างคีย์ใหม่ที่ aistudio.google.com/apikey "
+                "(ขึ้นต้นด้วย AIza) แล้วใส่ใน Render > Environment")
+    if "RESOURCE_EXHAUSTED" in text or "429" in text:
+        return "AI ถูกใช้ครบโควตาชั่วคราว รอสักครู่แล้วลองใหม่"
+    return "AI ตอบไม่ได้ตอนนี้ ลองใหม่อีกครั้ง"
+
+
+@app.get("/api/ai/status")
+def ai_status(_auth=Depends(require_dashboard_auth)):
+    try:
+        ai_client.models.generate_content(model='gemini-2.5-flash', contents=["ตอบว่า ok"])
+        return {"ok": True}
+    except Exception as err:
+        return {"ok": False, "detail": ai_problem(err)}
+
+
 @app.post("/api/ai/chat")
 def ai_chat(request: AIChatRequest, _auth=Depends(require_dashboard_auth)):
     try:
@@ -1290,8 +1381,10 @@ You are an AI financial assistant for the Food Engineering Department Treasurer.
             )
             return {"response": response.text}
         except Exception as ai_err:
-            return {"response": "AI service temporarily unavailable. Please try again later."}
-        
+            raise HTTPException(503, ai_problem(ai_err)) from ai_err
+
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ AI Chat error: {str(e)}")
         import traceback

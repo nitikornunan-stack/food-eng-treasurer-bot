@@ -31,7 +31,9 @@ export function createDemo() {
     const total = expenses.reduce((sum,row)=>sum+row.amount,0)
     const categories = new Map()
     for (const row of expenses) categories.set(row.category,(categories.get(row.category)||0)+row.amount)
-    return Response.json({students, expenses, starting_cash:funds, total_expense_summary:total,
+    const people = students.map((s,i)=>{const due = s.status==='pending' ? 100-s.amount_paid : 0
+      return {student_id:'00000'+(i+1), name:s.name, note:'', paid:s.amount_paid, due, error:'', owed:due?['ปี1 ธันวาคม']:[], years:{ปี1:{paid:s.amount_paid,due}}}})
+    return Response.json({students, people, expenses, starting_cash:funds, total_expense_summary:total,
       expense_items_count:expenses.length, net_cash_in_treasury:funds-total, total_collected_items:students[1].status==='paid'?'2 / 2':'1 / 2',
       expense_chart_data:Array.from(categories,([name,value])=>({name,value})),
       per_year_data:{ปี1:{total_collected:100+students[1].amount_paid,students_count:2,paid_count:students.filter(s=>s.status==='paid').length,pending_count:students.filter(s=>s.status==='pending').length,installments:[{column:4,month:'ธันวาคม'}],monthly_data:{ธันวาคม:100+students[1].amount_paid}}}})

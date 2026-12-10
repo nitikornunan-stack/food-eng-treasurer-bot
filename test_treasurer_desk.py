@@ -115,5 +115,30 @@ class UndoTests(unittest.TestCase):
             desk.undo_plan(self.live(), [{"year": "ปี1", "row": 2, "column": 4, "before": 0, "after": 50}])
 
 
+class CompareTests(unittest.TestCase):
+    LED = [["รายละเอียดค่าใช้จ่าย", "หมวดหมู่", "งบประมาณ", "ค่าใช้จ่าย (ทั้งหมด)"],
+           ["พาน", "กิจกรรม", 1000, 300], ["โล่", "กิจกรรม", 0, 200], ["", "", "", ""],
+           ["", "", 1000, 500]]
+
+    def test_ledger_summary(self):
+        s = desk.ledger_summary(self.LED)
+        self.assertEqual((s["budget"], s["expense"], s["item_total"], len(s["items"])), (1000, 500, 500, 2))
+
+    def test_uncalculated_footer_falls_back(self):
+        rows = [r[:] for r in self.LED]
+        rows[-1] = ["", "", None, None]
+        s = desk.ledger_summary(rows)
+        self.assertEqual((s["budget"], s["expense"]), (1000, 500))
+
+    def test_compare_flags_differences(self):
+        file_rows = [r[:] for r in self.LED]
+        file_rows[2][3] = 250
+        file_rows[-1][3] = 550
+        out = desk.budget_compare(desk.ledger_summary(self.LED), {}, {"รายจ่าย": file_rows})
+        bad = [l["label"] for l in out["lines"] if not l["match"]]
+        self.assertEqual(bad, ["รายจ่ายรวม", "คงเหลือ"])
+        self.assertEqual([(d["description"], d["kind"]) for d in out["expense_diff"]], [("โล่", "ยอดไม่ตรง")])
+
+
 if __name__ == "__main__":
     unittest.main()
