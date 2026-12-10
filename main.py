@@ -5,9 +5,11 @@ import time
 import hmac
 import hashlib
 import base64
+from decimal import Decimal
 import threading
 import slip_review as review
 import student_portal as portal
+import treasurer_desk as desk
 from fastapi.responses import Response
 from receipt_storage import checked_image, configured_receipts
 from collections import deque
@@ -372,6 +374,42 @@ def find_student_in_all_tabs(sender_name: str):
     raise LookupError(
         f"❓ ไม่พบชื่อ '{sender_name}' ในชีตปี1-ปี4 กรุณาตรวจสอบชื่อในสลิป หรือแจ้งเหรัญญิกให้เพิ่มชื่อในระบบ"
     )
+
+def load_tabs(with_formulas=False):
+    """Read every ปี tab in one batch: {year: (ws, values)} or {year: (ws, values, formulas)}."""
+    sheets = [ws for ws in sheet.worksheets() if ws.title.strip() in STUDENT_TABS]
+    ranges = [f"'{ws.title}'" for ws in sheets]
+
+    def batch(render):
+        if not ranges:
+            return []
+        got = sheet.values_batch_get(ranges, params={"valueRenderOption": render})
+        out = []
+        for item in got.get("valueRanges", []):
+            rows = item.get("values", [])
+            width = max((len(r) for r in rows), default=0)
+            out.append([[("" if v is None else str(v) if render != "FORMULA" else v) for v in r] + [""] * (width - len(r)) for r in rows])
+        return out
+
+    values = batch("FORMATTED_VALUE")
+    formulas = batch("FORMULA") if with_formulas else []
+    tabs = {}
+    for i, ws in enumerate(sheets):
+        rows = values[i] if i < len(values) else []
+        tabs[ws.title.strip()] = (ws, rows, formulas[i]) if with_formulas else (ws, rows)
+    return tabs
+
+
+def student_matches(student_id, name=None):
+    """Find a student's rows by ID (and optionally confirm the name, ignoring spacing)."""
+    try:
+        return desk.find_by_id(load_tabs(), student_id, name)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
+def registry_name(matches):
+    return desk.display_name(matches[0][3][1])
 
 # 4. API Endpoints
 # ==========================
@@ -746,9 +784,10 @@ def issue_student_code(identity: portal.Identity, _auth=Depends(require_dashboar
 
 @app.post("/api/student/balance")
 def student_balance(identity: portal.Access):
-    portal.verify(SESSION_SECRET, identity)
     try:
-        account = portal.account(portal.verified_rows(find_student_in_all_tabs(identity.name), identity.student_id), EXPECTED_AMOUNTS)
+        matches = student_matches(identity.student_id, identity.name)
+        account = portal.account(matches, EXPECTED_AMOUNTS)
+        account["name"] = registry_name(matches)
         ws = review.queue(sheet)
         account["corrections"] = []
         for row in ws.get_all_values()[1:] if ws else []:
@@ -767,10 +806,10 @@ def student_balance(identity: portal.Access):
 
 @app.post("/api/student/submit")
 def student_submit(body: portal.Submission):
-    portal.verify(SESSION_SECRET, body)
     with _sheet_write_lock:
         try:
-            matches = portal.verified_rows(find_student_in_all_tabs(body.name),body.student_id)
+            matches = student_matches(body.student_id, body.name)
+            body.name = registry_name(matches)
             parts = [p.model_dump() for p in body.parts]
             raw = portal.decode_image(body.image)
             key = hashlib.sha256(raw).hexdigest()
@@ -808,7 +847,6 @@ def student_receipt(key: str, _auth=Depends(require_dashboard_auth)):
 
 @app.post("/api/student/corrections/{key}")
 def correct_student_slip(key: str, body: portal.Correction):
-    portal.verify(SESSION_SECRET, body)
     with _sheet_write_lock:
         try:
             ws = review.queue(sheet)
@@ -823,7 +861,7 @@ def correct_student_slip(key: str, body: portal.Correction):
                 return {"receipt": key[:12], "status": "pending"}
             if row[1] != "needs_correction":
                 raise ValueError("รายการนี้ไม่ได้รอการแก้ไขแล้ว")
-            matches = portal.verified_rows(find_student_in_all_tabs(body.name), body.student_id)
+            matches = student_matches(body.student_id, body.name)
             portal.validate(parts, portal.account(matches, EXPECTED_AMOUNTS)["periods"], row[3])
             amended = {**previous, "parts": parts, "version": previous.get("version", 0) + 1}
             amended.pop("correction_note", None)
@@ -900,7 +938,7 @@ def review_slip(key: str, choice: ReviewChoice, _auth=Depends(require_dashboard_
             declaration = review.student_declaration(rows[idx])
             if declaration:
                 name = declaration["student"]
-                matches = portal.verified_rows(find_student_in_all_tabs(name),declaration["student_id"])
+                matches = student_matches(declaration["student_id"])
                 parts, extra, updates = portal.exact_updates(matches, EXPECTED_AMOUNTS, declaration["parts"], choice.amount)
             else:
                 matches = find_student_in_all_tabs(choice.student)
@@ -933,6 +971,121 @@ def review_slip(key: str, choice: ReviewChoice, _auth=Depends(require_dashboard_
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (APIError, RequestException) as exc:
             raise HTTPException(status_code=503, detail="กรุณาโหลดคิวและตรวจรายการในชีตก่อนลองใหม่") from exc
+
+
+# ==========================
+# Treasurer desk: record payments, import Excel, open the shared sheet
+# ==========================
+HISTORY_TAB = "ประวัติบันทึก"
+HISTORY_HEADER = ["เวลา", "ช่องทาง", "ผู้บันทึก", "รหัสนักศึกษา", "ชื่อ", "รายละเอียด", "ยอดรวม"]
+
+
+def history_request(rows):
+    """Append audit rows to the history tab (created on first use)."""
+    try:
+        ws = sheet.worksheet(HISTORY_TAB)
+        prefix = []
+    except WorksheetNotFound:
+        ident = int(hashlib.sha256(HISTORY_TAB.encode()).hexdigest()[:7], 16)
+        prefix = [{"addSheet": {"properties": {"sheetId": ident, "title": HISTORY_TAB}}},
+                  review.write(ident, 0, 0, HISTORY_HEADER)]
+        ws = type("NewSheet", (), {"id": ident})()
+    now = datetime.now(thailand_tz).strftime("%Y-%m-%d %H:%M")
+    appends = [{"appendCells": {"sheetId": ws.id, "fields": "userEnteredValue",
+                "rows": review.write(ws.id, 0, 0, [now, *row])["updateCells"]["rows"]}} for row in rows]
+    return prefix + appends
+
+
+class DeskPayment(BaseModel):
+    student_id: str = Field(pattern=r"^[0-9]{6,16}$")
+    parts: list[portal.Portion] = Field(min_length=1, max_length=100)
+    recorder: str = Field(default="", max_length=60)
+    note: str = Field(default="", max_length=200)
+
+
+class DeskImport(BaseModel):
+    file: str = Field(max_length=14_000_000)  # base64 .xlsx, about 10 MB
+    include_decreases: bool = False
+    recorder: str = Field(default="", max_length=60)
+
+
+def _decode_xlsx(encoded):
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except ValueError as exc:
+        raise HTTPException(422, "อ่านไฟล์ไม่ได้") from exc
+    if not raw.startswith(b"PK"):
+        raise HTTPException(422, "กรุณาเลือกไฟล์ Excel แบบ .xlsx")
+    return raw
+
+
+@app.get("/api/desk/sheet-link")
+def desk_sheet_link(_auth=Depends(require_dashboard_auth)):
+    return {"url": f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/edit"}
+
+
+@app.get("/api/desk/roster")
+def desk_roster(_auth=Depends(require_dashboard_auth)):
+    try:
+        return {"students": desk.roster(load_tabs(), portal.account, EXPECTED_AMOUNTS)}
+    except (APIError, RequestException) as exc:
+        raise HTTPException(503, "อ่านข้อมูลจาก Google Sheets ไม่สำเร็จ") from exc
+
+
+@app.post("/api/desk/payment")
+def desk_payment(body: DeskPayment, _auth=Depends(require_dashboard_auth)):
+    with _sheet_write_lock:
+        try:
+            matches = student_matches(body.student_id)
+            parts = [p.model_dump() for p in body.parts]
+            total = sum(Decimal(str(p["amount"])) for p in parts)
+            summary, _, updates = portal.exact_updates(matches, EXPECTED_AMOUNTS, parts, float(total))
+            name = registry_name(matches)
+            detail = ", ".join(f'{p["year"]} {p["month"].strip()} {p["amount"]:g}' for p in parts)
+            if body.note.strip():
+                detail += f" · {body.note.strip()}"
+            updates += history_request([["หน้าเว็บ", body.recorder.strip(), body.student_id, name, detail, float(total)]])
+            sheet.batch_update({"requests": updates})
+            return {"success": True, "name": name, "parts": summary,
+                    "account": portal.account(student_matches(body.student_id), EXPECTED_AMOUNTS)}
+        except (LookupError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (APIError, RequestException) as exc:
+            raise HTTPException(503, "บันทึกไม่สำเร็จ กรุณาเปิดชีตตรวจก่อนลองใหม่") from exc
+
+
+@app.post("/api/desk/import/preview")
+def desk_import_preview(body: DeskImport, _auth=Depends(require_dashboard_auth)):
+    try:
+        upload = desk.read_workbook(_decode_xlsx(body.file))
+        return desk.import_plan(load_tabs(with_formulas=True), upload)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (APIError, RequestException) as exc:
+        raise HTTPException(503, "อ่านข้อมูลจาก Google Sheets ไม่สำเร็จ") from exc
+
+
+@app.post("/api/desk/import/apply")
+def desk_import_apply(body: DeskImport, _auth=Depends(require_dashboard_auth)):
+    with _sheet_write_lock:
+        try:
+            upload = desk.read_workbook(_decode_xlsx(body.file))
+            live = load_tabs(with_formulas=True)
+            plan = desk.import_plan(live, upload)
+            chosen = [c for c in plan["changes"] if body.include_decreases or not c["decrease"]]
+            if not chosen:
+                return {"applied": 0, **plan}
+            updates = desk.import_requests(live, chosen)
+            who = body.recorder.strip()
+            updates += history_request([["นำเข้า Excel", who, c["student_id"], c["name"],
+                                         f'{c["year"]} {c["month"]}: {c["old"]:g} → {c["new"]:g}', c["new"] - c["old"]]
+                                        for c in chosen])
+            sheet.batch_update({"requests": updates})
+            return {"applied": len(chosen), **plan}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (APIError, RequestException) as exc:
+            raise HTTPException(503, "บันทึกไม่สำเร็จ กรุณาเปิดชีตตรวจก่อนลองใหม่") from exc
 
 
 @app.post("/api/ai/chat")

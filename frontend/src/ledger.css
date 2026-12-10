@@ -137,3 +137,25 @@ select,.sign-in input{border:1px solid var(--line-strong);border-radius:8px;back
   border-radius: 8px;
   background: var(--surface);
 }
+
+/* Treasurer payment desk */
+.payment-desk{display:grid;gap:14px}
+.desk-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}.desk-head h2{margin:0}
+.desk-hint,.desk-person small,.desk-suggest small,.period small{color:var(--muted);font-size:14px}
+.payment-desk label{display:grid;gap:6px}.desk-recorder{max-width:320px}
+.payment-desk input:not([type=checkbox]):not([type=file]){border:1px solid var(--line-strong);padding:8px 12px;border-radius:8px;background:var(--surface);width:100%;min-width:0}
+.desk-form fieldset{display:grid;gap:12px;max-width:640px;min-width:0}
+.desk-suggest{list-style:none;margin:0;padding:4px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.desk-suggest button{width:100%;justify-content:space-between;white-space:normal;text-align:left;flex-wrap:wrap}
+.desk-person{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:10px;background:var(--accent-soft);color:var(--accent-ink)}
+.desk-person div{display:grid;gap:2px}
+.desk-periods .period{display:grid;grid-template-columns:1fr minmax(90px,140px);align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.desk-periods .period>label{display:flex;align-items:center;gap:8px}
+.desk-import{border-top:1px solid var(--line);padding-top:12px}.desk-import>summary{cursor:pointer;display:flex;align-items:center;gap:8px;font-weight:600;min-height:44px}
+.desk-import>*+*{margin-top:10px}.desk-plan{display:grid;gap:10px}
+.desk-table{overflow-x:auto;max-height:360px;border:1px solid var(--line);border-radius:8px}
+.desk-table table{border-collapse:collapse;width:100%;font-size:14px}.desk-table th,.desk-table td{padding:6px 10px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+.desk-table th{position:sticky;top:0;background:var(--surface-2)}.desk-table tr.decrease td{color:var(--danger)}
+.desk-check{display:flex!important;align-items:flex-start;gap:8px}
+.desk-ok{color:var(--positive)}.desk-error{color:var(--danger)}
+.student-card .hint{color:var(--muted);font-size:14px}

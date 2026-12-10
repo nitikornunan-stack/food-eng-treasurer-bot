@@ -105,8 +105,8 @@ export default function StudentPortal() {
     </section> : !account ? <form className="student-card" onSubmit={e=>{e.preventDefault();run(async()=>setAccount(await call('balance',identity)))}}>
       <h2>ดูบัญชีของฉัน</h2>
       <label>ชื่อและนามสกุล<input required value={identity.name} onChange={e=>setIdentity({...identity,name:e.target.value})}/></label>
-      <label>รหัสนักศึกษา<input required pattern="[0-9]{6,16}" inputMode="numeric" value={identity.student_id} onChange={e=>setIdentity({...identity,student_id:e.target.value})}/></label>
-      <label>รหัสเข้าดูจากเหรัญญิก<input required type="password" value={identity.code} onChange={e=>setIdentity({...identity,code:e.target.value})}/></label>
+      <label>รหัสนักศึกษา<input required pattern="[0-9]{6,16}" title="ตัวเลข 6-16 หลัก ไม่มีขีด" inputMode="numeric" value={identity.student_id} onChange={e=>setIdentity({...identity,student_id:e.target.value})}/></label>
+      <p className="hint">กรอกชื่อ-นามสกุลให้ตรงกับรายชื่อสาขา ไม่ต้องใส่คำนำหน้า</p>
       <button className="btn btn--primary" disabled={busy}>ดูยอดของฉัน</button>
       <button type="button" className="btn" disabled={busy} onClick={openExample}>ทดลองด้วยข้อมูลตัวอย่าง</button>
     </form> : <>

@@ -1,4 +1,5 @@
 import SlipReview from './components/SlipReview'
+import PaymentDesk from './components/PaymentDesk'
 import React, { useState, useEffect, useRef } from 'react'
 import { ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts'
 import {
@@ -377,6 +378,7 @@ const Dashboard = ({ onAuthError, request, demo }) => {
                 )}
               </div>
             </section>
+            <PaymentDesk request={request} onAuthError={onAuthError} onSaved={fetchData}/>
             {<SlipReview request={request} data={data} onAuthError={onAuthError} onSaved={fetchData}/>}
             {/* Mini Status Summary */}
             <Card className="progress-card border-border">

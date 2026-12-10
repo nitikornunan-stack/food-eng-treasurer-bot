@@ -21,9 +21,6 @@ export default function SlipReview({request, data, onAuthError, onSaved}) {
   const [busy,setBusy] = useState(false)
   const [image,setImage] = useState('')
   const [imageError,setImageError] = useState('')
-  const [issueName,setIssueName] = useState('')
-  const [issueId,setIssueId] = useState('')
-  const [code,setCode] = useState('')
   useEffect(()=>()=>{if(image)URL.revokeObjectURL(image)},[image])
   const [verified,setVerified] = useState(false)
   const student = data.students.find(s=>String(s.id)===form.id)
@@ -120,16 +117,6 @@ export default function SlipReview({request, data, onAuthError, onSaved}) {
     })
   }
   return <section className="review-box"><h2>ตรวจสลิปที่รอยืนยัน</h2>
-    <details className="student-issue"><summary>ออกรหัสเข้าดูบัญชีนักศึกษา</summary><form onSubmit={e=>{
-      e.preventDefault(); action(async()=>{
-        const r=await request('/api/student/issue',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:issueName,student_id:issueId})})
-        const v=await r.json();if(!r.ok)throw new Error(typeof v.detail==='string'?v.detail:'ออกรหัสไม่สำเร็จ')
-        setCode(v.code)
-      })
-    }}><label>ชื่อในทะเบียน<input required value={issueName} onChange={e=>{setIssueName(e.target.value);setCode('')}}/></label>
-    <label>รหัสนักศึกษา<input required pattern="[0-9]{6,16}" value={issueId} onChange={e=>{setIssueId(e.target.value);setCode('')}}/></label>
-    <button className="btn" disabled={busy}>ออกรหัสสำหรับ 30 วัน</button></form>
-    {code&&<p>ส่งรหัสนี้ให้นักศึกษาคนนี้เป็นการส่วนตัว <output>{code}</output></p>}</details>
     <button className="btn" disabled={busy} onClick={()=>action(load)}>โหลดรายการรอตรวจ</button>
     {items?.length===0 && <p>ไม่มีสลิปรอตรวจ</p>}
     {items?.length>0 && <p>รอตรวจ {items.length} รายการ</p>}

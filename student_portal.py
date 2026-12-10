@@ -18,7 +18,8 @@ class Identity(BaseModel):
 
 
 class Access(Identity):
-    code: str = Field(max_length=150)
+    # Students now look up by student ID + name; the old treasurer-issued code is ignored.
+    code: str = Field(default="", max_length=150)
 
 
 class Portion(BaseModel):
