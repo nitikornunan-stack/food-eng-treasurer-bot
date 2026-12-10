@@ -1,5 +1,6 @@
+import SlipReview from './components/SlipReview'
 import React, { useState, useEffect, useRef } from 'react'
-import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts'
+import { ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts'
 import {
   RefreshCw, Plus, Users, TrendingDown, TrendingUp, Wallet,
   ChevronDown, PieChart as PieChartIcon, Receipt, Bot,
@@ -11,18 +12,13 @@ import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
-import { apiFetch, AuthError } from '@/lib/api'
+import { AuthError } from '@/lib/api'
 
 // Shared focus-visible ring for the hand-rolled <button> elements below — the
 // shadcn Button component gets this via its own cva variants, but these plain
 // buttons (tab nav, filter chips, accordion toggles) had no visible focus
 // indicator at all, a real gap for keyboard navigation.
 const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-
-// Categorical palette validated for the app's dark surface with
-// scripts/validate_palette.js (CVD-safe adjacent-pair contrast) — swapped in for
-// the previous ad-hoc hex list, which failed the lightness/chroma checks.
-const COLORS = ['#3987e5', '#199e70', '#c98500', '#008300', '#9085e9', '#e66767', '#d55181', '#d95926']
 
 // Thai month names (as they appear in the sheet headers) -> short axis labels
 const THAI_MONTH_ABBR = {
@@ -37,7 +33,7 @@ const abbreviateThaiMonth = (name) => {
   return joined.length > 12 ? joined.slice(0, 11) + '…' : joined
 }
 
-const Dashboard = ({ onAuthError }) => {
+const Dashboard = ({ onAuthError, request, demo }) => {
   const [activeTab, setActiveTab] = useState('overview')
   const [data, setData] = useState({
     total_collected_items: '0 / 0',
@@ -59,6 +55,8 @@ const Dashboard = ({ onAuthError }) => {
   const [showExpenseModal, setShowExpenseModal] = useState(false)
   const [expenseForm, setExpenseForm] = useState({ description: '', category: '', amount: '' })
   const [addExpenseError, setAddExpenseError] = useState(null)
+  const [expenseNotice, setExpenseNotice] = useState('')
+  const [loadError, setLoadError] = useState(false)
   const [lastUpdated, setLastUpdated] = useState(null) // New: last updated timestamp
   const [autoRefresh, setAutoRefresh] = useState(true) // New: auto-refresh toggle
 
@@ -72,8 +70,6 @@ const Dashboard = ({ onAuthError }) => {
   const [vaultInput, setVaultInput] = useState('')
   const [vaultLoading, setVaultLoading] = useState(false)
 
-  // Nudge loading state (disables the button for the in-flight student only)
-  const [nudgingName, setNudgingName] = useState(null)
 
   // Add-expense submit state (disables the modal's submit button while in flight)
   const [addExpenseLoading, setAddExpenseLoading] = useState(false)
@@ -98,12 +94,12 @@ const Dashboard = ({ onAuthError }) => {
     fetchAbortRef.current = controller
 
     setRefreshing(true)
-    setAddExpenseError(null)
     try {
-      const response = await apiFetch('/api/dashboard/summary', { signal: controller.signal })
+      const response = await request('/api/dashboard/summary', { signal: controller.signal })
       const resData = await response.json()
       if (fetchAbortRef.current !== controller) return // superseded by a newer request
-      console.log('🔍 Dashboard data received:', resData)
+      if (!response.ok || !Array.isArray(resData.students)) throw new Error('summary unavailable')
+      setLoadError(false)
       setData({
         total_collected_items: resData.total_collected_items || '0 / 0',
         total_expense_summary: resData.total_expense_summary || 0,
@@ -112,11 +108,10 @@ const Dashboard = ({ onAuthError }) => {
         expense_chart_data: resData.expense_chart_data || [],
         expenses: resData.expenses || [],
         starting_cash: resData.starting_cash || 0,
+        starting_cash_editable: resData.starting_cash_editable !== false,
         per_year_data: resData.per_year_data || {},
         expense_items_count: resData.expense_items_count || 0
       })
-      // Update vault input with current starting cash
-      setVaultInput((resData.starting_cash || 0).toString())
       setLastUpdated(new Date()) // New: update last updated time
     } catch (err) {
       if (err.name === 'AbortError') return
@@ -125,7 +120,7 @@ const Dashboard = ({ onAuthError }) => {
         return
       }
       console.error('❌ Error fetching dashboard data:', err)
-      setAddExpenseError('ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้')
+      setLoadError(true)
     } finally {
       if (fetchAbortRef.current === controller) {
         setLoading(false)
@@ -154,16 +149,16 @@ const Dashboard = ({ onAuthError }) => {
   const handleUpdateVault = async (e) => {
     e.preventDefault()
     const parsedAmount = parseFloat(vaultInput)
-    if (Number.isNaN(parsedAmount) || parsedAmount < 0) {
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
       alert('กรุณากรอกจำนวนเงินที่ถูกต้อง (ตัวเลขไม่ติดลบ)')
       return
     }
-    if (!window.confirm(`ยืนยันตั้งเงินเริ่มต้นในคลังเป็น ${parsedAmount.toLocaleString()} ฿ ใช่หรือไม่?`)) {
+    if (!window.confirm(`ยืนยันตั้งงบประมาณเป็น ${parsedAmount.toLocaleString()} ฿ ใช่หรือไม่?`)) {
       return
     }
     setVaultLoading(true)
     try {
-      const response = await apiFetch('/api/starting-cash/set', {
+      const response = await request('/api/starting-cash/set', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ amount: parsedAmount })
@@ -173,7 +168,7 @@ const Dashboard = ({ onAuthError }) => {
         fetchData() // Refresh to get updated data
       } else {
         const errData = await response.json()
-        alert(errData.detail || 'ไม่สามารถอัปเดตเงินเริ่มต้นได้')
+        alert(errData.detail || 'ไม่สามารถอัปเดตงบประมาณได้')
       }
     } catch (err) {
       if (err instanceof AuthError) {
@@ -190,16 +185,17 @@ const Dashboard = ({ onAuthError }) => {
   const handleAddExpense = async (e) => {
     e.preventDefault()
     setAddExpenseError(null)
+    setExpenseNotice('')
 
     const parsedAmount = parseFloat(expenseForm.amount)
-    if (Number.isNaN(parsedAmount) || parsedAmount < 0) {
-      setAddExpenseError('กรุณากรอกจำนวนเงินที่ถูกต้อง (ตัวเลขไม่ติดลบ)')
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setAddExpenseError('กรุณากรอกจำนวนเงินมากกว่า 0 บาท')
       return
     }
 
     setAddExpenseLoading(true)
     try {
-      const response = await apiFetch('/api/expenses/add', {
+      const response = await request('/api/expenses/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -211,10 +207,11 @@ const Dashboard = ({ onAuthError }) => {
       if (response.ok) {
         setExpenseForm({ description: '', category: '', amount: '' })
         setShowExpenseModal(false)
+        setExpenseNotice('บันทึกรายจ่ายแล้ว')
         fetchData()
       } else {
         const errData = await response.json()
-        setAddExpenseError(errData.detail || 'ไม่สามารถเพิ่มรายการจ่ายได้')
+        setAddExpenseError(typeof errData.detail === 'string' ? errData.detail : 'ไม่สามารถเพิ่มรายการจ่ายได้')
       }
     } catch (err) {
       if (err instanceof AuthError) {
@@ -222,48 +219,27 @@ const Dashboard = ({ onAuthError }) => {
         return
       }
       console.error('❌ Error adding expense:', err)
-      setAddExpenseError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้')
+      setAddExpenseError('ยังยืนยันการบันทึกไม่ได้ กรุณาตรวจรายการล่าสุดก่อนลองใหม่')
     } finally {
       setAddExpenseLoading(false)
     }
   }
 
-  const handleNudge = async (studentName) => {
-    setNudgingName(studentName)
-    try {
-      const response = await apiFetch('/api/line/nudge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ student_name: studentName })
-      })
-      const result = await response.json()
-      alert(result.message)
-    } catch (err) {
-      if (err instanceof AuthError) {
-        onAuthError?.()
-        return
-      }
-      console.error('❌ Error nudging:', err)
-      alert('ไม่สามารถส่งข้อความแจ้งเตือนได้')
-    } finally {
-      setNudgingName(null)
-    }
-  }
-
   const handleAiSend = async () => {
-    if (!aiInput.trim()) return
+    if (aiLoading || !aiInput.trim()) return
     const newMessage = { role: 'user', content: aiInput }
     setAiMessages(prev => [...prev, newMessage])
     setAiLoading(true)
     setAiInput('')
 
     try {
-      const response = await apiFetch('/api/ai/chat', {
+      const response = await request('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: aiInput })
       })
       const result = await response.json()
+      if (!response.ok || !result.response) throw new Error('AI unavailable')
       setAiMessages(prev => [...prev, { role: 'assistant', content: result.response }])
     } catch (err) {
       if (err instanceof AuthError) {
@@ -288,6 +264,8 @@ const Dashboard = ({ onAuthError }) => {
     fetchData()
   }, [])
 
+  if (loadError && !lastUpdated) return <main className="desk p-6"><h1>โหลดบัญชีไม่ได้</h1><p>กรุณาตรวจการเชื่อมต่อแล้วลองอีกครั้ง</p><button className="btn" onClick={fetchData}>ลองอีกครั้ง</button></main>
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[80vh] gap-4">
@@ -299,17 +277,17 @@ const Dashboard = ({ onAuthError }) => {
 
   return (
     <div className="min-h-screen bg-background touch-manipulation">
-      <div className="max-w-md mx-auto px-4 pb-32">
-        {/* Top Tab Navigation */}
+      <div className="desk px-4 pb-16">
+        {loadError && <p role="alert">อัปเดตไม่ได้ กำลังแสดงยอดจากครั้งล่าสุด</p>}
         <div className="sticky top-0 bg-background pt-4 pb-2 z-40">
-          <div className="flex gap-2 bg-muted p-2 rounded-2xl border border-border">
+          <div className="section-switch flex gap-1 bg-muted p-1 rounded-xl border border-border">
             <button
-              onClick={() => setActiveTab('overview')}
+              onClick={() => setActiveTab('overview')} aria-pressed={activeTab === 'overview'}
               className={cn(
                 FOCUS_RING,
                 "flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
                 activeTab === 'overview'
-                  ? "bg-primary text-primary-foreground shadow-lg"
+                  ? "bg-card text-primary"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
@@ -317,12 +295,12 @@ const Dashboard = ({ onAuthError }) => {
               ภาพรวม
             </button>
             <button
-              onClick={() => setActiveTab('ai')}
+              disabled={demo} title={demo ? 'ผู้ช่วย AI ใช้กับระบบจริง' : undefined} onClick={() => setActiveTab('ai')} aria-pressed={activeTab === 'ai'}
               className={cn(
                 FOCUS_RING,
                 "flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold transition-all",
                 activeTab === 'ai'
-                  ? "bg-primary text-primary-foreground shadow-lg"
+                  ? "bg-card text-primary"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
@@ -334,35 +312,32 @@ const Dashboard = ({ onAuthError }) => {
 
         {/* Overview Tab */}
         {activeTab === 'overview' && (
-          <div className="space-y-6 animate-slide-up">
+          <div className="overview space-y-6 animate-slide-up">
             {/* Header */}
-            <div className="text-center pt-4 pb-2">
-              <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 border-2 border-primary/30 mb-3 animate-float">
-                <span className="text-3xl">⚙️🍲</span>
-              </div>
-              <h1 className="text-2xl font-extrabold text-primary tracking-wide">
-                FOOD ENG TREASURER
-              </h1>
-              <p className="text-muted-foreground text-sm mt-1">ระบบแคชบอร์ดเหรัญญิกสาขา</p>
-              <div className="flex items-center justify-center gap-2 mt-4">
+            <div className="ledger-head">
+              {demo && <p className="demo-note">ข้อมูลตัวอย่าง · รายการที่ลองบันทึกจะหายเมื่อออกจากโหมดทดลอง</p>}
+              <h1>บัญชีกองกลางสาขา</h1>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={()=>setShowExpenseModal(true)}><Plus/> บันทึกรายจ่าย</Button>
                 <Button
                   onClick={fetchData}
                   disabled={refreshing}
-                  variant="default"
-                  className="gap-2"
+                  variant="outline" className="gap-2"
                 >
                   <RefreshCw className={cn("w-4 h-4", refreshing && "animate-spin")} />
                   {refreshing ? 'กำลังอัปเดต...' : 'อัปเดตข้อมูล'}
                 </Button>
                 <Button
                   onClick={() => setAutoRefresh(!autoRefresh)}
-                  variant="secondary"
-                  className="gap-2"
+                  variant="outline"
+                  aria-pressed={autoRefresh}
+                  className="auto-refresh gap-2"
                 >
-                  <div className={cn("w-3 h-3 rounded-full", autoRefresh ? "bg-success" : "bg-destructive")} />
-                  {autoRefresh ? "Auto-refresh ON" : "Auto-refresh OFF"}
+                  <div className={cn("w-3 h-3 rounded-full", autoRefresh ? "bg-success" : "bg-muted-foreground")} />
+                  {autoRefresh ? "อัปเดตอัตโนมัติ · เปิด" : "อัปเดตอัตโนมัติ · ปิด"}
                 </Button>
               </div>
+              <p role="status" className="text-sm text-success">{expenseNotice}</p>
               {lastUpdated && (
                 <p className="text-xs text-muted-foreground mt-2">
                   อัปเดตล่าสุด: {lastUpdated.toLocaleTimeString('th-TH')} {lastUpdated.toLocaleDateString('th-TH')}
@@ -370,15 +345,48 @@ const Dashboard = ({ onAuthError }) => {
               )}
             </div>
 
+            <section className="cash-summary" aria-label="สรุปยอดบัญชี">
+              <div className="net"><Wallet size={22}/><p>งบประมาณคงเหลือ</p><strong>{data.net_cash_in_treasury.toLocaleString()} ฿</strong></div>
+              <div><p>รายจ่ายทั้งหมด</p><strong>{data.total_expense_summary.toLocaleString()} ฿</strong><small>{data.expense_items_count} รายการ</small></div>
+              <div>
+                <p>งบประมาณ</p>
+                {isEditingVault && data.starting_cash_editable ? (
+                  <form onSubmit={handleUpdateVault} className="flex flex-wrap gap-2 mt-2">
+                    <Input
+                      aria-label="งบประมาณ" type="number" step="0.01" min="0" required
+                      value={vaultInput}
+                      onChange={e => setVaultInput(e.target.value)}
+                      className="bg-background border-border"
+                    />
+                    <Button type="button" variant="outline" size="sm" disabled={vaultLoading}
+                      onClick={() => setIsEditingVault(false)}>ยกเลิก</Button>
+                    <Button type="submit" size="sm" disabled={vaultLoading}>
+                      {vaultLoading ? 'กำลังบันทึก...' : 'บันทึก'}
+                    </Button>
+                  </form>
+                ) : (
+                  <>
+                    <strong>{data.starting_cash.toLocaleString()} ฿</strong>
+                    {data.starting_cash_editable ? (
+                      <Button size="sm" variant="ghost" onClick={() => {
+                        setVaultInput(String(data.starting_cash))
+                        setIsEditingVault(true)
+                      }}>แก้ไข</Button>
+                    ) : <small>คำนวณจากสูตรในชีต</small>}
+                  </>
+                )}
+              </div>
+            </section>
+            {<SlipReview request={request} data={data} onAuthError={onAuthError} onSaved={fetchData}/>}
             {/* Mini Status Summary */}
-            <Card className="border-border">
+            <Card className="progress-card border-border">
               <CardContent className="p-6">
                 <div className="flex items-center justify-between mb-4">
                   <span className="text-sm font-semibold text-muted-foreground flex items-center gap-2">
                     <Activity className="w-4 h-4" />
-                    ความคืบหน้าการเก็บเงิน
+                    งวดที่จ่ายครบ
                   </span>
-                  <span className="text-sm font-bold">{data.total_collected_items} รายการ</span>
+                  <span className="text-sm font-bold">{data.total_collected_items} งวด</span>
                 </div>
                 <div className="w-full h-2.5 bg-secondary/15 rounded-full overflow-hidden">
                   <div
@@ -394,94 +402,21 @@ const Dashboard = ({ onAuthError }) => {
               </CardContent>
             </Card>
 
-            {/* KPI Cards */}
-            <div className="grid gap-4">
-              <Card className="border-primary/30">
-                <CardContent className="p-6">
-                  <div className="flex items-start justify-between">
-                    <div className="p-3 rounded-xl bg-primary/10">
-                      <Wallet className="w-6 h-6 text-primary" />
-                    </div>
-                  </div>
-                  <div className="mt-4">
-                    <p className="text-sm text-muted-foreground font-medium">เงินในคลังเริ่มต้น</p>
-                    {isEditingVault ? (
-                      <form onSubmit={handleUpdateVault} className="flex gap-2 mt-2">
-                        <Input
-                          type="number"
-                          value={vaultInput}
-                          onChange={(e) => setVaultInput(e.target.value)}
-                          className="bg-background border-border"
-                        />
-                        <Button type="submit" size="sm" disabled={vaultLoading}>
-                          {vaultLoading ? 'กำลังบันทึก...' : 'บันทึก'}
-                        </Button>
-                      </form>
-                    ) : (
-                      <div className="flex items-end gap-2 mt-1">
-                        <p className="text-3xl font-extrabold text-primary">
-                          {(data.starting_cash || 0).toLocaleString()} ฿
-                        </p>
-                        <button
-                          onClick={() => setIsEditingVault(true)}
-                          className={cn(FOCUS_RING, "text-xs text-muted-foreground hover:text-primary transition-colors rounded")}
-                        >
-                          แก้ไข
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-
-              <div className="grid grid-cols-2 gap-4">
-                <Card className="animate-slide-up">
-                  <CardContent className="p-6">
-                    <div className="p-2 rounded-lg bg-secondary/10 w-fit mb-3">
-                      <TrendingDown className="w-5 h-5 text-secondary" />
-                    </div>
-                    <p className="text-xs text-muted-foreground font-medium mb-1">รายจ่ายทั้งหมด</p>
-                    <p className="text-2xl font-bold">{(data.total_expense_summary || 0).toLocaleString()} ฿</p>
-                    <p className="text-xs text-muted-foreground mt-1">จาก {data.expense_items_count || 0} รายการ</p>
-                  </CardContent>
-                </Card>
-
-                <Card className="animate-slide-up">
-                  <CardContent className="p-6">
-                    <div className={cn(
-                      "p-2 rounded-lg w-fit mb-3",
-                      data.net_cash_in_treasury >= 0 ? "bg-success/10" : "bg-destructive/10"
-                    )}>
-                      <TrendingUp className={cn(
-                        "w-5 h-5",
-                        data.net_cash_in_treasury >= 0 ? "text-success" : "text-destructive"
-                      )} />
-                    </div>
-                    <p className="text-xs text-muted-foreground font-medium mb-1">เงินคงเหลือ</p>
-                    <p className={cn(
-                      "text-2xl font-bold",
-                      data.net_cash_in_treasury >= 0 ? "text-success" : "text-destructive"
-                    )}>
-                      {(data.net_cash_in_treasury || 0).toLocaleString()} ฿
-                    </p>
-                  </CardContent>
-                </Card>
-              </div>
-            </div>
-
             {/* Status Cards */}
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-3">
+              <p className="col-span-2">รายชื่อไม่ซ้ำ {new Set(data.students.map(s=>s.name.trim())).size} ชื่อ</p>
+              <Card><CardContent className="p-4 text-center"><p>ไม่มีงวดที่ต้องชำระ</p><strong>{data.students.filter(s=>s.status==='not_due').length}</strong></CardContent></Card>
               <Card className="border-border">
                 <CardContent className="p-4 text-center">
                   <Users className="w-5 h-5 mx-auto mb-2 text-muted-foreground" />
-                  <p className="text-xs text-muted-foreground font-medium mb-1">ทั้งหมด</p>
-                  <p className="text-2xl font-extrabold">{paidCount + pendingCount}</p>
+                  <p className="text-xs text-muted-foreground font-medium mb-1">ระเบียนรายปี</p>
+                  <p className="text-2xl font-extrabold">{data.students.length}</p>
                 </CardContent>
               </Card>
               <Card className="border-success/30 bg-success/5">
                 <CardContent className="p-4 text-center">
                   <CheckCircle2 className="w-5 h-5 mx-auto mb-2 text-success" />
-                  <p className="text-xs text-muted-foreground font-medium mb-1">จ่ายแล้ว</p>
+                  <p className="text-xs text-muted-foreground font-medium mb-1">จ่ายครบ</p>
                   <p className="text-2xl font-extrabold text-success">{paidCount}</p>
                 </CardContent>
               </Card>
@@ -511,47 +446,15 @@ const Dashboard = ({ onAuthError }) => {
                 </Button>
               </CardHeader>
               <CardContent>
-                {addExpenseError && (
-                  <p className="text-sm text-destructive text-center mb-4">{addExpenseError}</p>
-                )}
-                <div className="h-64">
-                  {data.expense_chart_data.length > 0 ? (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={data.expense_chart_data}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={50}
-                          outerRadius={80}
-                          paddingAngle={5}
-                          dataKey="value"
-                          label={({ name, value }) => `${name}: ${(value || 0).toLocaleString()}฿`}
-                          labelLine={false}
-                        >
-                          {data.expense_chart_data.map((entry, index) => (
-                            <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          contentStyle={{
-                            backgroundColor: '#062218',
-                            border: '1px solid rgba(45,212,191,0.2)',
-                            borderRadius: '10px'
-                          }}
-                          itemStyle={{ color: '#fff' }}
-                          formatter={(value) => [`${(value || 0).toLocaleString()} ฿`, 'จำนวนเงิน']}
-                        />
-                        <Legend verticalAlign="bottom" height={36} iconType="circle" wrapperStyle={{ fontSize: '12px' }} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  ) : (
-                    <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
-                      <p className="text-sm">ยังไม่มีข้อมูลรายจ่าย</p>
-                      <p className="text-xs mt-1">กดปุ่ม "เพิ่ม" เพื่อเพิ่มรายการ</p>
-                    </div>
-                  )}
-                </div>
+                {data.expense_chart_data.length ? (
+                  <ul className="expense-shares">{data.expense_chart_data.map(({name,value})=>{
+                    const share = data.total_expense_summary > 0 ? value / data.total_expense_summary * 100 : null
+                    const count = data.expenses.filter(e=>e.amount>0 && e.category===name).length
+                    return <li key={name}><strong>{name}</strong> · {share===null?'—':share.toLocaleString('th-TH',{maximumFractionDigits:1})+'%'}
+                      <p>{count} รายการ · {value.toLocaleString()} บาท</p>
+                      {share!==null && <progress aria-label={name} max="100" value={share}/>}</li>
+                  })}</ul>
+                ) : <p>ยังไม่มีข้อมูลรายจ่าย</p>}
               </CardContent>
             </Card>
 
@@ -597,7 +500,8 @@ const Dashboard = ({ onAuthError }) => {
                     )
                   })}
                 </div>
-                <div className="flex gap-2 mt-2">
+                <div className="flex flex-wrap gap-2 mt-2">
+                  <button className="btn" aria-pressed={studentTab==='not_due'} onClick={()=>setStudentTab('not_due')}>ไม่มีงวด</button>
                   <button
                     onClick={() => setStudentTab('all')}
                     className={cn(
@@ -652,26 +556,13 @@ const Dashboard = ({ onAuthError }) => {
                       </div>
                       <div className="flex flex-col items-end gap-2">
                         <Badge
-                          variant={student.status === 'paid' ? 'secondary' : 'destructive'}
+                          variant={student.status === 'not_due' ? 'outline' : student.status === 'paid' ? 'secondary' : 'destructive'}
                           className="text-xs"
                         >
                           {student.status_text || (student.status === 'paid' ? '✅ จ่ายแล้ว' : '⏳ ค้างจ่าย')}
                         </Badge>
                         {student.status === 'pending' && (
-                          <Button
-                            onClick={() => handleNudge(student.name)}
-                            disabled={nudgingName === student.name}
-                            size="sm"
-                            variant="default"
-                            className="text-xs gap-1"
-                          >
-                            {nudgingName === student.name ? (
-                              <RefreshCw className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <MessageCircle className="w-3 h-3" />
-                            )}
-                            {nudgingName === student.name ? 'กำลังส่ง...' : 'แจ้งเตือน'}
-                          </Button>
+                          <small className="text-muted-foreground">ยังไม่ได้เชื่อม LINE รายบุคคล</small>
                         )}
                       </div>
                     </div>
@@ -716,7 +607,7 @@ const Dashboard = ({ onAuthError }) => {
                           <div className="p-4 space-y-4 border-t border-border">
                             <div className="grid grid-cols-2 gap-2">
                               <div className="p-3 rounded-lg bg-success/10 border border-success/30">
-                                <p className="text-xs text-muted-foreground">จ่ายแล้ว</p>
+                                <p className="text-xs text-muted-foreground">จ่ายครบ</p>
                                 <p className="text-xl font-bold text-success">{yearData.paid_count} คน</p>
                               </div>
                               <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30">
@@ -724,6 +615,7 @@ const Dashboard = ({ onAuthError }) => {
                                 <p className="text-xl font-bold text-destructive">{yearData.pending_count} คน</p>
                               </div>
                             </div>
+                            <p>ไม่มีงวดที่ต้องชำระ {yearData.not_due_count ?? 0} คน</p>
                             {yearData.monthly_data && Object.keys(yearData.monthly_data).length > 0 && (
                               <div className="space-y-2">
                                 <p className="text-sm font-semibold text-muted-foreground">ยอดเก็บรายเดือน</p>
@@ -737,11 +629,11 @@ const Dashboard = ({ onAuthError }) => {
                                       }))}
                                       margin={{ top: 4, right: 4, bottom: 0, left: 4 }}
                                     >
-                                      <CartesianGrid vertical={false} stroke="rgba(45,212,191,0.08)" />
+                                      <CartesianGrid vertical={false} stroke="var(--line)" />
                                       <XAxis
                                         dataKey="month"
-                                        tick={{ fill: '#94a3b8', fontSize: 10 }}
-                                        axisLine={{ stroke: 'rgba(45,212,191,0.2)' }}
+                                        tick={{ fill: 'var(--muted)', fontSize: 10 }}
+                                        axisLine={{ stroke: 'var(--line-strong)' }}
                                         tickLine={false}
                                         interval={0}
                                         angle={-38}
@@ -749,26 +641,26 @@ const Dashboard = ({ onAuthError }) => {
                                         height={42}
                                       />
                                       <YAxis
-                                        tick={{ fill: '#94a3b8', fontSize: 10 }}
+                                        tick={{ fill: 'var(--muted)', fontSize: 10 }}
                                         axisLine={false}
                                         tickLine={false}
                                         width={42}
                                         tickFormatter={(v) => v.toLocaleString()}
                                       />
                                       <Tooltip
-                                        cursor={{ fill: 'rgba(45,212,191,0.08)' }}
+                                        cursor={{ fill: 'var(--line)' }}
                                         contentStyle={{
-                                          backgroundColor: '#062218',
-                                          border: '1px solid rgba(45,212,191,0.2)',
+                                          backgroundColor: 'var(--surface)',
+                                          border: '1px solid var(--line-strong)',
                                           borderRadius: '10px',
                                           fontSize: '12px'
                                         }}
-                                        itemStyle={{ color: '#2dd4bf' }}
-                                        labelStyle={{ color: '#e8f4ef' }}
+                                        itemStyle={{ color: 'var(--accent)' }}
+                                        labelStyle={{ color: 'var(--ink)' }}
                                         labelFormatter={(_, payload) => payload?.[0]?.payload?.fullMonth || ''}
                                         formatter={(value) => [`${(value || 0).toLocaleString()} ฿`, 'เก็บได้']}
                                       />
-                                      <Bar dataKey="amount" fill="#2dd4bf" radius={[4, 4, 0, 0]} maxBarSize={28} isAnimationActive={false} />
+                                      <Bar dataKey="amount" fill="var(--accent)" radius={[4, 4, 0, 0]} maxBarSize={28} isAnimationActive={false} />
                                     </BarChart>
                                   </ResponsiveContainer>
                                 </div>
@@ -876,46 +768,46 @@ const Dashboard = ({ onAuthError }) => {
       </div>
 
       {/* Expense Modal */}
-      <Dialog open={showExpenseModal} onOpenChange={setShowExpenseModal}>
-        <DialogContent className="bg-card border-border">
+      <Dialog open={showExpenseModal} onOpenChange={open => { if (!addExpenseLoading) setShowExpenseModal(open) }}>
+        <DialogContent className="bg-card border-border" aria-labelledby="expense-title">
           <DialogHeader>
-            <DialogTitle className="text-primary text-xl font-bold flex items-center gap-2">
+            <DialogTitle id="expense-title" className="text-primary text-xl font-bold flex items-center gap-2">
               <Plus className="w-5 h-5" />
               เพิ่มรายการจ่าย
             </DialogTitle>
           </DialogHeader>
           {addExpenseError && (
-            <p className="text-sm text-destructive">{addExpenseError}</p>
+            <p className="expense-feedback text-sm text-destructive" role="alert">{addExpenseError}</p>
           )}
           <form onSubmit={handleAddExpense} className="space-y-4">
             <div className="space-y-2">
-              <label className="text-sm text-muted-foreground font-medium">รายละเอียด</label>
+              <label htmlFor="expense-description" className="text-sm text-muted-foreground font-medium">รายละเอียด</label>
               <Input
                 type="text"
                 required
-                value={expenseForm.description}
+                id="expense-description" autoFocus disabled={addExpenseLoading} value={expenseForm.description}
                 onChange={(e) => setExpenseForm({ ...expenseForm, description: e.target.value })}
                 className="bg-background border-border"
               />
             </div>
             <div className="space-y-2">
-              <label className="text-sm text-muted-foreground font-medium">หมวดหมู่</label>
+              <label htmlFor="expense-category" className="text-sm text-muted-foreground font-medium">หมวดหมู่</label>
               <Input
                 type="text"
                 required
-                value={expenseForm.category}
+                id="expense-category" disabled={addExpenseLoading} value={expenseForm.category}
                 onChange={(e) => setExpenseForm({ ...expenseForm, category: e.target.value })}
                 className="bg-background border-border"
               />
             </div>
             <div className="space-y-2">
-              <label className="text-sm text-muted-foreground font-medium">จำนวนเงิน</label>
+              <label htmlFor="expense-amount" className="text-sm text-muted-foreground font-medium">จำนวนเงิน</label>
               <Input
                 type="number"
                 step="0.01"
-                min="0"
+                min="0.01"
                 required
-                value={expenseForm.amount}
+                id="expense-amount" disabled={addExpenseLoading} value={expenseForm.amount}
                 onChange={(e) => setExpenseForm({ ...expenseForm, amount: e.target.value })}
                 className="bg-background border-border"
               />
@@ -925,11 +817,11 @@ const Dashboard = ({ onAuthError }) => {
                 type="button"
                 variant="outline"
                 className="flex-1"
-                onClick={() => setShowExpenseModal(false)}
+                onClick={() => setShowExpenseModal(false)} disabled={addExpenseLoading}
               >
                 ยกเลิก
               </Button>
-              <Button type="submit" className="flex-1 bg-secondary hover:bg-secondary/90" disabled={addExpenseLoading}>
+              <Button type="submit" className="flex-1" disabled={addExpenseLoading}>
                 {addExpenseLoading ? 'กำลังบันทึก...' : 'บันทึก'}
               </Button>
             </div>

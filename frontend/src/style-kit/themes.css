@@ -1,0 +1,15 @@
+/* โทนสีเริ่มต้น 3 ชุด (ไม่ใช้สีของพ้อย) ใส่ที่ <html data-palette="paper|ink|sage" data-theme="light|dark">
+   เป็นจุดตั้งต้น: งานใหม่ปรับสีให้เข้ากับเนื้อหาได้ แต่ชื่อตัวแปรต้องคงเดิม */
+:root{
+ color-scheme:light;
+ /* paper: กระดาษอุ่น หมึกเข้ม ส้มอิฐ (ค่าเริ่มต้น) */
+ --bg:#f7f5f0;--surface:#fff;--surface-2:#f0ece4;--ink:#1c1b19;--muted:#5f5a52;--line:#e5e0d6;--line-strong:#cfc8ba;
+ --accent:#c2410c;--accent-ink:#9a3412;--accent-soft:#fcebdd;--on-accent:#fff;
+}
+:root[data-theme=dark]{color-scheme:dark;--bg:#121110;--surface:#1c1a17;--surface-2:#24211d;--ink:#f4f0e9;--muted:#aba398;--line:#322e28;--line-strong:#4a443b;--accent:#fb923c;--accent-ink:#fdba74;--accent-soft:#3a2416;--on-accent:#1c1b19}
+/* ink: ขาวดำ เน้นน้ำเงิน */
+:root[data-palette=ink]{--bg:#fafafa;--surface:#fff;--surface-2:#f1f1f3;--ink:#09090b;--muted:#52525b;--line:#e4e4e7;--line-strong:#c9c9cf;--accent:#2563eb;--accent-ink:#1d4ed8;--accent-soft:#e8effd;--on-accent:#fff}
+:root[data-palette=ink][data-theme=dark]{--bg:#0b0b0d;--surface:#151518;--surface-2:#1c1c20;--ink:#f4f4f5;--muted:#a1a1aa;--line:#2a2a30;--line-strong:#3f3f46;--accent:#60a5fa;--accent-ink:#93c5fd;--accent-soft:#172236;--on-accent:#0b0b0d}
+/* sage: เขียวใบไม้ */
+:root[data-palette=sage]{--bg:#f5f7f2;--surface:#fff;--surface-2:#ebefe6;--ink:#18211b;--muted:#556158;--line:#dde4d8;--line-strong:#c3cdbd;--accent:#3d7a38;--accent-ink:#2f5f2b;--accent-soft:#e5f0e1;--on-accent:#fff}
+:root[data-palette=sage][data-theme=dark]{--bg:#101411;--surface:#181e19;--surface-2:#1f2720;--ink:#eef3ec;--muted:#a3b0a4;--line:#2b342c;--line-strong:#3e4a3f;--accent:#8bcf7f;--accent-ink:#b5e3ac;--accent-soft:#1f3320;--on-accent:#101411}

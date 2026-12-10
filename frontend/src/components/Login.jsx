@@ -1,54 +1,35 @@
 import React, { useState } from 'react'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { WalletCards } from 'lucide-react'
 import { login } from '@/lib/api'
 
-const Login = ({ onSuccess }) => {
+export default function Login({ onSuccess, onDemo }) {
   const [password, setPassword] = useState('')
-  const [error, setError] = useState(null)
-  const [loading, setLoading] = useState(false)
-
-  const handleSubmit = async (e) => {
-    e.preventDefault()
-    setError(null)
-    setLoading(true)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function submit(event) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
     try {
       await login(password)
       onSuccess()
     } catch (err) {
-      setError(err.message || 'เข้าสู่ระบบไม่สำเร็จ')
-    } finally {
-      setLoading(false)
-    }
+      setError(err instanceof TypeError ? 'ติดต่อเซิร์ฟเวอร์ไม่ได้ กรุณาลองอีกครั้ง' : err.message)
+    } finally { setBusy(false) }
   }
-
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-background p-4">
-      <Card className="w-full max-w-sm border-border">
-        <CardHeader>
-          <CardTitle className="text-center text-primary text-xl">🔒 เข้าสู่ระบบเหรัญญิก</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <Input
-              type="password"
-              placeholder="รหัสผ่าน"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="bg-background border-border"
-              autoFocus
-              required
-            />
-            {error && <p className="text-sm text-destructive text-center">{error}</p>}
-            <Button type="submit" disabled={loading || !password} className="w-full">
-              {loading ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ'}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
-  )
+  return <main className="entry rise">
+    <section className="intro">
+      <WalletCards size={42} strokeWidth={1.4} aria-hidden="true"/>
+      <h1>กองกลางสาขา<br/>วิศวกรรมอาหาร</h1>
+      <p>ติดตามเงินคงเหลือ บันทึกรายจ่าย และตรวจยอดชำระของนักศึกษาแต่ละชั้นปี</p>
+      <button className="btn" onClick={onDemo}>ทดลองใช้ด้วยข้อมูลตัวอย่าง <span aria-hidden="true">→</span></button>
+    </section>
+    <form className="sign-in" onSubmit={submit}>
+      <h2>เข้าสู่ระบบเหรัญญิก</h2>
+      <label htmlFor="password">รหัสผ่าน</label>
+      <input id="password" autoComplete="current-password" type="password" required value={password} onChange={e=>setPassword(e.target.value)}/>
+      {error && <p role="alert">{error}</p>}
+      <button className="btn btn--primary" disabled={busy}>{busy ? 'กำลังเข้าสู่ระบบ…' : 'เข้าสู่ระบบ'}</button>
+    </form>
+  </main>
 }
-
-export default Login

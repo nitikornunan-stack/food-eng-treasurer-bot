@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'https://food-eng-treasurer-bot.onrender.com'
+export const API_BASE = import.meta.env.VITE_API_BASE_URL || 'https://food-eng-treasurer-bot.onrender.com'
 const TOKEN_KEY = 'treasurer_auth_token'
 
 export function getToken() {
